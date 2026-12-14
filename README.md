@@ -15,7 +15,7 @@ Flutter · Android（手机 / 平板 / 折叠屏）· 强智教务系统
 [![Tests](https://img.shields.io/badge/tests-337%20passed-2F6B61)](#)
 [![License](https://img.shields.io/badge/License-MIT-211D17.svg)](LICENSE)
 
-[界面预览](#-界面预览) · [功能一览](#-功能一览) · [v1.2 更新](#-v12-纸墨课表) · [构建运行](#-构建与运行) · [Star 趋势](#-star-趋势)
+[界面预览](#-界面预览) · [功能一览](#-功能一览) · [v1.2 更新](#-v12-纸墨课表) · [更新日志](CHANGELOG.md) · [构建运行](#-构建与运行) · [Star 趋势](#-star-趋势)
 
 </div>
 
@@ -118,7 +118,7 @@ Flutter · Android（手机 / 平板 / 折叠屏）· 强智教务系统
 | `1.0.1` | 校历实时生成 + 三层缓存 + 自绘月历 |
 | `1.0.0` | 首个公开版本 |
 
-> 手机较新（2017 年后）装 `armv8`；装不上再试 `armv7` 或 `all`。
+> 手机较新（2017 年后）装 `armv8`；装不上再试 `armv7` 或 `all`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -154,6 +154,7 @@ lib/
 shaders/top_fade_blur.frag        顶部渐变模糊着色器
 test/                             337 个用例（解析器 / 缓存 / 布局 / 提醒 / 页面 …）
 test/fixtures/                    人工脱敏过的真实页面语料
+CHANGELOG.md                     更新日志（1.2.0 / 1.0.1 / 1.0.0）
 docs/技术笔记.md                  实现细节、排查记录、已知限制
 docs/审查报告.md                  系统审查报告（9 路审查 + 独立复核）
 docs/design/                      纸墨课表设计看板（HTML）+ 15 张渲染稿（shots/）
