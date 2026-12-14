@@ -303,6 +303,26 @@ class UrlGuard {
     if (g == null) {
       return false;
     }
+    // IPv4 映射（::ffff:a.b.c.d）与兼容（::a.b.c.d）的**非点号写法**：
+    // `::ffff:7f00:1`、`::ffff:a9fe:a9fe`、全写 `0:0:0:0:0:ffff:7f00:1`。
+    // 上面那段只处理了带点号的写法；不带点号时要把最后 32 位拼回 IPv4 再判，
+    // 否则这类环回/内网地址会被当普通 IPv6 放行。
+    bool zeroPrefix(int n) {
+      for (int i = 0; i < n; i++) {
+        if (g[i] != 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (zeroPrefix(5) && g[5] == 0xFFFF) {
+      return isBlockedIpv4((g[6] << 16) | g[7]);
+    }
+    // ::a.b.c.d（已废弃的兼容写法）：前 6 组为 0 且后 32 位既非 :: 也非 ::1
+    if (zeroPrefix(6) && (g[6] != 0 || g[7] > 1)) {
+      return isBlockedIpv4((g[6] << 16) | g[7]);
+    }
     // 未指定（::）与环回（::1）——**必须按展开后的 8 组判断**，
     // 否则 `0:0:0:0:0:0:0:1` 这种全写形式会漏过去（实测踩到过）。
     bool allZeroExceptLast(int last) {

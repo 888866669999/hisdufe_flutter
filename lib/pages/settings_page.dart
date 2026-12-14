@@ -1,50 +1,33 @@
-/// 设置页
-///
-/// 从鸿蒙版 `pages/SettingsPage.ets` 移植，并**做了明显精简**。
-///
-/// ===== 只保留「用户会真的去改」的设置 =====
-/// 正式上架的版本里不应出现任何测试性/开发期功能。因此以下内容
-/// **一律不放进设置页**（两端同步遵守）：
-///
-///   1. **验证码识别（OCR）整组**：识别能力自检、模型自检、
-///      识别率批量评测、语料目录准备 —— 这些是我用来量化识别率、
-///      给模型选型的工具。识别率由自动化测试（`test/` 与 `testdata/`）
-///      持续看守，不需要用户按按钮来验证。
-///   2. **「发一条测试提醒」** —— 端到端调试通知链路用的，正式版无意义。
-///   3. **「提醒能力诊断」** —— 输出的是「代理提醒被系统管控（1700002）」
-///      这类实现细节。Android 的通知由系统托管，不存在这个诊断场景。
-///   4. **「后续计划」** —— 把未实现的功能列在正式设置里是信息噪音，
-///      而且会让用户以为这些功能已经「即将可用」。
-///   5. **重复入口** —— 导航里「设置」只保留一处。
-///   6. **缓存来源/技术细节文案** —— 例如「已就绪：今天 N 节课」
-///      「显示上次缓存的版本」。用户只关心能不能用，不关心数据从哪来。
-///
-/// 保留：学期与周次（开学日期 / 节次作息 / 校历与作息表）、上课提醒
-/// （开关 + 提前量）、桌面卡片、外观（M3 / 液态玻璃材质切换）、账号、
-/// 关于（版本 / 开源地址 / 免责说明）。
+/// 应用设置与系统权限入口。
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../common/constants.dart';
 import '../data/app_state.dart';
 import '../data/card_snapshot_store.dart';
 import '../data/campus_calendar_service.dart';
-import '../data/credential_store.dart';
 import '../data/pref_store.dart';
 import '../data/reminder_service.dart';
 import '../data/section_time_store.dart';
 import '../data/week_service.dart';
-import '../theme/material_style.dart';
+import '../network/qz_api.dart';
 import '../theme/theme.dart';
 import '../widgets/calendar_sheet.dart';
 import '../widgets/glass_picker.dart';
 import '../widgets/section_time_dialog.dart';
 import '../widgets/state_views.dart';
 import '../widgets/top_fade_blur.dart';
+
+typedef _ReminderState = ({
+  bool? permission,
+  ReminderOverview? overview,
+  bool readFailed,
+});
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -53,69 +36,176 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class _SettingsPageState extends State<SettingsPage>
+    with WidgetsBindingObserver {
   final AppState _app = AppState.instance;
 
   /// 当前外观材质（RadioGroup 的选中值）
-  AppSurfaceStyle _surfaceStyle = SurfaceStyleController.style.value;
 
-  bool _reminderOn = false;
-  int _advance = 15;
-  bool _notificationOk = false;
-  int _reminderCount = 0;
+  static const MethodChannel _systemSettings = MethodChannel(
+    'com.sdufe.hisdufe_jw/settings',
+  );
+  final ValueNotifier<_ReminderState> _reminderState = ValueNotifier(const (
+    permission: null,
+    overview: null,
+    readFailed: false,
+  ));
+  bool get _reminderOn => PrefStore.loadReminderOn();
+  int get _advance => PrefStore.loadReminderAdvance();
+  bool? _batteryExempt;
+  bool _changingReminder = false;
+  int _planRead = 0;
   String _cardHint = '';
   String _hint = '';
-
   String _calendarHint = '从学校官网获取官方校历与作息表';
 
   @override
   void initState() {
     super.initState();
-    _load();
+    WidgetsBinding.instance.addObserver(this);
+    ReminderService.changes.addListener(_onRemindersChanged);
+    unawaited(_load());
+    unawaited(_readBatteryStatus());
+    _onRemindersChanged();
+  }
+
+  @override
+  void dispose() {
+    ReminderService.changes.removeListener(_onRemindersChanged);
+    _reminderState.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_readBatteryStatus());
+      _onRemindersChanged();
+    }
   }
 
   Future<void> _load() async {
-    await SectionTimeStore.load();
-    final bool notif = await ReminderService.notificationEnabled();
-    final CardSnapshot? snap = CardSnapshotStore.load();
-    final CampusCalendar camp = await CampusCalendarService.load();
-    // 读回**系统里真正还挂着的**提醒条数。
-    //
-    // 早先这里没读，`_reminderCount` 一直是构造时的 0 ——
-    // 于是「退出设置再进来」看到的就是「已排定 0 条」，
-    // 而系统里其实还挂着十几条提醒（用户以为提醒失效了，
-    // 反复开关开关去重排）。界面必须反映真实状态，所以问系统。
-    final bool reminderOn = PrefStore.loadReminderOn();
-    final int pending =
-        reminderOn ? await ReminderService.pendingCount() : 0;
+    bool sectionFailed = false;
+    bool calendarFailed = false;
+    bool cardFailed = false;
+    CampusCalendar? calendar;
+    String cardHint = _cardHint;
+
+    // 设置页是离线可用的入口。作息、校历和桌面卡片各自读取，
+    // 某一份偏好或文件损坏时仍要让其余设置正常显示。
+    try {
+      await SectionTimeStore.load();
+    } catch (_) {
+      sectionFailed = true;
+    }
+    try {
+      calendar = await CampusCalendarService.load();
+    } catch (_) {
+      calendarFailed = true;
+    }
+    try {
+      cardHint = CardSnapshotStore.load() == null ? '打开一次课表后即可使用' : '';
+    } catch (_) {
+      cardFailed = true;
+    }
+
     if (!mounted) {
       return;
     }
+    final List<String> failures = <String>[
+      if (sectionFailed) '作息读取失败',
+      if (calendarFailed) '校历读取失败',
+      if (cardFailed) '桌面卡片状态读取失败',
+    ];
     setState(() {
-      _reminderOn = reminderOn;
-      _reminderCount = pending;
-      _advance = PrefStore.loadReminderAdvance();
-      _notificationOk = notif;
-      // 只在**还不能用**时才提示原因（需要用户先打开一次课表）；
-      // 能正常工作时不再显示「已就绪：今天 N 节课」这类内部状态 ——
-      // 用户看一眼桌面就知道有几节课，设置页里重复一遍是噪音。
-      _cardHint = snap == null ? '打开一次课表后即可使用' : '';
-      _calendarHint = CampusCalendarService.hint(camp);
+      _cardHint = cardHint;
+      if (calendar != null) {
+        _calendarHint = CampusCalendarService.hint(calendar);
+      }
+      if (failures.isNotEmpty) {
+        _hint = '${failures.join('，')}，其余设置仍可使用';
+      }
     });
   }
 
+  Future<void> _readBatteryStatus() async {
+    bool? exempt;
+    try {
+      exempt = await _systemSettings.invokeMethod<bool>(
+        'batteryOptimizationExempt',
+      );
+    } on PlatformException {
+      // 系统未提供状态时，仍可尝试打开设置。
+    } on MissingPluginException {
+      // 测试与其他平台可能没有 Android 通道。
+    }
+    if (mounted) {
+      setState(() => _batteryExempt = exempt);
+    }
+  }
+
+  Future<void> _openSystemSettings(String method, String failure) async {
+    try {
+      if (await _systemSettings.invokeMethod<bool>(method) == true) {
+        return;
+      }
+    } on PlatformException {
+      // 部分厂商系统没有对应的设置入口。
+    } on MissingPluginException {
+      // 当前平台没有 Android 通道。
+    }
+    if (mounted) {
+      setState(() => _hint = failure);
+    }
+  }
+
+  void _onRemindersChanged() => unawaited(_readReminderState());
+
+  Future<void> _readReminderState({bool showLoading = false}) async {
+    final int read = ++_planRead;
+    final QzApi session = _app.api;
+    final bool enabled = _reminderOn;
+    if (showLoading) _clearPlanOverview();
+    bool? notificationOk;
+    ReminderOverview? plan;
+    bool failed = false;
+    try {
+      notificationOk = await ReminderService.notificationEnabled();
+      if (enabled && notificationOk) {
+        plan = await ReminderService.overview();
+      }
+    } catch (_) {
+      failed = true;
+    }
+    if (mounted &&
+        _app.isCurrentSession(session) &&
+        read == _planRead &&
+        enabled == _reminderOn) {
+      _reminderState.value = (
+        permission: notificationOk,
+        overview: plan,
+        readFailed: failed,
+      );
+    }
+  }
+
+  void _clearPlanOverview() {
+    _reminderState.value = (
+      permission: _reminderState.value.permission,
+      overview: null,
+      readFailed: false,
+    );
+  }
+
   Future<void> _openCalendar() async {
-    await showAcademicCalendarSheet(context,
-        semesterCode: _app.timetable?.semester ?? PrefStore.loadLastSemester());
-    // 弹窗里可能刷新过，回来同步一次摘要
-    if (!mounted) {
-      return;
+    await showAcademicCalendarSheet(
+      context,
+      semesterCode: _app.timetable?.semester ?? PrefStore.loadLastSemester(),
+    );
+    if (mounted) {
+      await _load();
     }
-    final CampusCalendar camp = await CampusCalendarService.load();
-    if (!mounted) {
-      return;
-    }
-    setState(() => _calendarHint = CampusCalendarService.hint(camp));
   }
 
   // ==================== 学期与周次 ====================
@@ -135,17 +225,15 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     try {
       await WeekService.setStartMonday(
-          '${picked.year}-${_two(picked.month)}-${_two(picked.day)}');
+        '${picked.year}-${_two(picked.month)}-${_two(picked.day)}',
+      );
       await WeekService.align(true);
       if (!mounted) {
         return;
       }
-      setState(() => _hint = '已设为 ${_app.semesterStart}，当前第 ${_app.currentWeek} 周');
-      // 开学日期变了：卡片与提醒都要跟着更新
-      await CardSnapshotStore.refresh(_app.timetable, _app.semesterStart);
-      if (_reminderOn) {
-        await _reschedule();
-      }
+      setState(
+        () => _hint = '已设为 ${_app.semesterStart}，当前第 ${_app.currentWeek} 周',
+      );
     } catch (e) {
       if (mounted) {
         setState(() => _hint = '日期无效，保存失败');
@@ -157,52 +245,163 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ==================== 上课提醒 ====================
 
-  Future<void> _reschedule() async {
-    final int n = await ReminderService.reschedule(_app.timetable, _app.semesterStart);
-    if (!mounted) {
+  Future<void> _toggleReminder(bool on) async {
+    if (_changingReminder) {
       return;
     }
-    setState(() => _reminderCount = n);
+    final QzApi session = _app.api;
+    setState(() => _changingReminder = true);
+    try {
+      await PrefStore.saveReminderOn(on);
+      if (on && mounted && _app.isCurrentSession(session)) {
+        await ReminderService.ensurePermission();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hint = '无法更新上课提醒设置');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _changingReminder = false);
+      }
+      if (_app.isCurrentSession(session)) {
+        await _syncReminderPlan();
+      }
+    }
   }
 
-  Future<void> _toggleReminder(bool on) async {
-    if (on) {
-      final bool granted = await ReminderService.ensurePermission();
-      if (!mounted) {
-        return;
-      }
-      if (!granted) {
-        setState(() => _hint = '未获得通知权限，无法发布上课提醒');
-        return;
-      }
-      if (_app.semesterStart.isEmpty) {
-        setState(() => _hint = '请先在「学期与周次」里设置开学日期');
-        return;
-      }
-      if (_app.timetable == null) {
-        setState(() => _hint = '请先打开一次课表');
-        return;
-      }
-      await PrefStore.saveReminderOn(true);
-      await _reschedule();
-      setState(() {
-        _reminderOn = true;
-        _notificationOk = true;
-        _hint = '已排定 $_reminderCount 条上课提醒';
-      });
-      return;
+  Future<void> _syncReminderPlan() async {
+    if (mounted) {
+      _planRead++;
+      _clearPlanOverview();
     }
-    await PrefStore.saveReminderOn(false);
-    await ReminderService.cancelAll();
-    if (!mounted) {
-      return;
+    try {
+      await _app.syncReminders();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hint = '无法更新计划通知，稍后可重试');
+      }
     }
-    setState(() {
-      _reminderOn = false;
-      _reminderCount = 0;
-      _hint = '已关闭上课提醒';
-    });
+    if (mounted) {
+      await _readReminderState();
+    }
   }
+
+  String _planStatus(_ReminderState state) {
+    if (!_reminderOn) return '开启上课提醒后自动排定';
+    if (state.readFailed) return '暂时无法读取计划';
+    if (state.permission == false) return '系统通知未开启';
+    if (_app.semesterStart.isEmpty) return '请先设置开学日期';
+    final ReminderOverview? plan = state.overview;
+    if (plan == null) return '正在读取计划…';
+    if (plan.incomplete) return '提醒未能全部排定';
+    if (plan.planned.isNotEmpty) {
+      final ReminderItem next = plan.planned.first;
+      return '下次 ${_noticeTime(next.time)} · ${next.course}';
+    }
+    if (plan.count > 0) return '暂无时间详情';
+    if (_app.reminderTimetable == null) return '请先打开本学期课表';
+    return '本学期暂无待发提醒';
+  }
+
+  String _noticeTime(DateTime time) =>
+      '${time.month}月${time.day}日 ${_two(time.hour)}:${_two(time.minute)}';
+
+  Future<void> _openPlan() {
+    _onRemindersChanged();
+    return showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) =>
+          ValueListenableBuilder<_ReminderState>(
+            valueListenable: _reminderState,
+            builder: (BuildContext context, _ReminderState state, Widget? _) {
+              final ReminderOverview? plan = _reminderOn
+                  ? state.overview
+                  : null;
+              final List<ReminderItem> entries =
+                  plan?.planned ?? const <ReminderItem>[];
+              final int count = plan?.count ?? 0;
+              final String status = _planStatus(state);
+              final String summary = count == 0
+                  ? status
+                  : <String>[
+                      '已排定 $count 条 · 北京时间',
+                      if (plan!.incomplete) status,
+                      if (count > entries.length)
+                        '${count - entries.length} 条暂无时间详情',
+                    ].join('\n');
+              return AlertDialog(
+                title: const Text('计划通知'),
+                content: SizedBox(
+                  width: 360,
+                  child: ListView.separated(
+                    primary: false,
+                    shrinkWrap: true,
+                    itemCount: entries.length + 1,
+                    separatorBuilder: (_, _) => const Divider(height: 16),
+                    itemBuilder: (BuildContext context, int index) {
+                      if (index == 0) {
+                        return Semantics(
+                          liveRegion: true,
+                          child: Text(summary),
+                        );
+                      }
+                      final ReminderItem item = entries[index - 1];
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            _noticeTime(item.time),
+                            style: Theme.of(context).textTheme.labelLarge
+                                ?.copyWith(color: context.brandColor),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            item.course,
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          if (item.details.isNotEmpty)
+                            Text(
+                              item.details,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                actions: <Widget>[
+                  if (_reminderOn && state.readFailed)
+                    TextButton(
+                      onPressed: () => _readReminderState(showLoading: true),
+                      child: const Text('重试'),
+                    )
+                  else if (plan?.incomplete == true)
+                    TextButton(
+                      onPressed: _syncReminderPlan,
+                      child: const Text('重新排期'),
+                    )
+                  else if (_reminderOn && state.permission == false)
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(dialogContext);
+                        _openNotificationSettings();
+                      },
+                      child: const Text('通知设置'),
+                    ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('关闭'),
+                  ),
+                ],
+              );
+            },
+          ),
+    );
+  }
+
+  Future<void> _openNotificationSettings() =>
+      _openSystemSettings('openNotificationSettings', '无法打开系统通知设置');
 
   Future<void> _pickAdvance() async {
     final int? v = await showDialog<int>(
@@ -221,17 +420,14 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
-    if (v == null) {
+    if (!mounted || v == null || v == _advance) {
       return;
     }
     await PrefStore.saveReminderAdvance(v);
-    if (!mounted) {
-      return;
+    if (mounted) {
+      setState(() {});
     }
-    setState(() => _advance = v);
-    if (_reminderOn) {
-      await _reschedule();
-    }
+    await _syncReminderPlan();
   }
 
   // ==================== 桌面卡片 ====================
@@ -287,8 +483,9 @@ class _SettingsPageState extends State<SettingsPage> {
         content: const Text('将清除本地会话，需重新登录。是否继续？'),
         actions: <Widget>[
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: context.dangerColor),
@@ -300,11 +497,9 @@ class _SettingsPageState extends State<SettingsPage> {
     if (ok != true) {
       return;
     }
-    // 先停掉提醒，再清会话：否则会继续按旧课表弹通知
-    await ReminderService.cancelAll();
-    await CredentialStore.clear();
-    await CardSnapshotStore.clear();
-    await _app.logout();
+    if (mounted) {
+      await _app.logout();
+    }
   }
 
   @override
@@ -324,8 +519,12 @@ class _SettingsPageState extends State<SettingsPage> {
       //
       // 底部额外留出玻璃导航栏的高度：extendBody 后内容会滚到 dock 下面，
       // 不留这段空白最后一项会被玻璃压住
-      padding: EdgeInsets.fromLTRB(Gaps.page, appBarInset(context) + Gaps.page,
-          Gaps.page, Gaps.page + Gaps.scrollTail),
+      padding: EdgeInsets.fromLTRB(
+        Gaps.page,
+        appBarInset(context) + Gaps.page,
+        Gaps.page,
+        Gaps.page + Gaps.scrollTail,
+      ),
       children: <Widget>[
         if (_hint.isNotEmpty) ...<Widget>[
           Container(
@@ -334,8 +533,10 @@ class _SettingsPageState extends State<SettingsPage> {
               color: context.brandSoftColor,
               borderRadius: BorderRadius.circular(Gaps.radiusSm),
             ),
-            child: Text(_hint,
-                style: TextStyle(fontSize: 12, color: context.brandColor)),
+            child: Text(
+              _hint,
+              style: TextStyle(fontSize: 12, color: context.brandColor),
+            ),
           ),
           const SizedBox(height: Gaps.m),
         ],
@@ -358,9 +559,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             SettingRow(
               label: '节次作息',
-              subtitle: SectionTimeStore.isDefault()
-                  ? '跟随学校官网时刻表'
-                  : '已自定义',
+              subtitle: SectionTimeStore.isDefault() ? '跟随学校官网时刻表' : '已自定义',
               value: SectionTimeStore.hint(),
               onTap: _editSectionTimes,
             ),
@@ -384,52 +583,57 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: Gaps.m),
 
-        // ---- 上课提醒 ----
         const GroupTitle('上课提醒'),
-        GroupBox(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: Gaps.m, vertical: 10),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text('开启上课提醒',
-                            style: TextStyle(
-                                fontSize: 15, color: context.textPrimary)),
-                        const SizedBox(height: 2),
-                        Text(
-                          !_notificationOk
-                              ? '未开启通知权限 —— 提醒必须先允许通知'
-                              : (_reminderOn
-                                  ? '已排定 $_reminderCount 条（应用关闭也会提醒）'
-                                  : '按课表在课前自动提醒'),
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: !_notificationOk
-                                ? context.dangerColor
-                                : context.textTertiary,
-                          ),
-                        ),
-                      ],
-                    ),
+        ValueListenableBuilder<_ReminderState>(
+          valueListenable: _reminderState,
+          builder: (BuildContext context, _ReminderState state, Widget? _) {
+            final int count = _reminderOn ? (state.overview?.count ?? 0) : 0;
+            return GroupBox(
+              children: <Widget>[
+                SwitchListTile(
+                  title: Text(
+                    '上课提醒',
+                    style: TextStyle(fontSize: 15, color: context.textPrimary),
                   ),
-                  Switch(
-                    value: _reminderOn,
-                    onChanged: _toggleReminder,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: Gaps.m,
                   ),
-                ],
-              ),
-            ),
-            SettingRow(
-              label: '提前提醒',
-              value: '课前 $_advance 分钟',
-              onTap: _pickAdvance,
-            ),
-          ],
+                  value: _reminderOn,
+                  onChanged: _changingReminder ? null : _toggleReminder,
+                ),
+                if (state.permission == false)
+                  SettingRow(
+                    label: '系统通知权限',
+                    value: '前往设置',
+                    onTap: _openNotificationSettings,
+                  ),
+                SettingRow(
+                  label: '提前提醒',
+                  value: '课前 $_advance 分钟',
+                  onTap: _pickAdvance,
+                ),
+                SettingRow(
+                  label: '计划通知',
+                  subtitle: _planStatus(state),
+                  value: count > 0 ? '$count 条' : '',
+                  onTap: _openPlan,
+                ),
+                SettingRow(
+                  label: '后台存活保护',
+                  subtitle: '在 Android 系统设置中管理电池优化',
+                  value: switch (_batteryExempt) {
+                    true => '已豁免',
+                    false => '未豁免',
+                    null => '查看',
+                  },
+                  onTap: () => _openSystemSettings(
+                    'openBatteryOptimizationSettings',
+                    '无法打开系统电池优化设置',
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: Gaps.m),
 
@@ -458,26 +662,34 @@ class _SettingsPageState extends State<SettingsPage> {
               // 保持整个应用的控件语言一致，而不是混进一个 Material 文字按钮。
               // 这一行的 `onTap` 不再设置：交互收敛到按钮上，
               // 否则「点行」与「点按钮」是两件都触发添加的事，语义重复。
-              action: GlassButton.custom(
+              action: GestureDetector(
                 onTap: _addWidget,
-                shape: const LiquidRoundedRectangle(borderRadius: 999),
-                // 自管图层：它是独立元素，不在任何玻璃容器内部
-                useOwnLayer: true,
-                height: 32,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(Gaps.radiusSm),
+                    border: Border.all(color: context.dividerColor),
+                    color: context.surfaceVariant,
+                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Icon(Icons.add_to_home_screen_outlined,
-                          size: 15, color: context.brandColor),
+                      Icon(
+                        Icons.add_to_home_screen_outlined,
+                        size: 15,
+                        color: context.brandColor,
+                      ),
                       const SizedBox(width: 5),
-                      Text('添加桌面卡片',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: context.brandColor,
-                          )),
+                      Text(
+                        '添加桌面卡片',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: context.brandColor,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -501,77 +713,29 @@ class _SettingsPageState extends State<SettingsPage> {
         GroupBox(
           children: <Widget>[
             SettingRow(
-                label: '学号',
-                value: _app.studentId.isNotEmpty
-                    ? _app.studentId
-                    : _app.account),
+              label: '学号',
+              value: _app.studentId.isNotEmpty ? _app.studentId : _app.account,
+            ),
             if (_app.studentName.isNotEmpty)
               SettingRow(label: '姓名', value: _app.studentName),
-            SettingRow(
-              label: '退出登录',
-              danger: true,
-              onTap: _confirmLogout,
-            ),
+            SettingRow(label: '退出登录', danger: true, onTap: _confirmLogout),
           ],
         ),
         const SizedBox(height: Gaps.m),
 
-        // ---- 外观 ----
-        const GroupTitle('外观'),
-        GroupBox(
-          children: <Widget>[
-            // 材质切换：整棵界面重建（见 main.dart 的 ValueListenableBuilder）。
-            //
-            // 用 `RadioGroup` 包住（而不是每个 RadioListTile 各写 groupValue）：
-            // 后者在当前 Flutter 版本上已废弃，官方要求由祖先 RadioGroup
-            // 统一托管选中值与变更回调。
-            RadioGroup<AppSurfaceStyle>(
-              groupValue: _surfaceStyle,
-              onChanged: (AppSurfaceStyle? v) async {
-                if (v == null || v == _surfaceStyle) {
-                  return;
-                }
-                setState(() => _surfaceStyle = v);
-                await SurfaceStyleController.set(v);
-              },
-              child: Column(
-                children: <Widget>[
-                  for (final AppSurfaceStyle st in AppSurfaceStyle.values)
-                    RadioListTile<AppSurfaceStyle>(
-                      value: st,
-                      title: Text(st.label,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: context.textPrimary,
-                          )),
-                      subtitle: Text(st.subtitle,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: context.textTertiary,
-                          )),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
         const SizedBox(height: Gaps.m),
 
         // ---- 关于 ----
         const GroupTitle('关于'),
         GroupBox(
           children: <Widget>[
-            const SettingRow(label: 'hi山财 v1.0.0'),
+            const SettingRow(label: 'hi山财 v1.2.0'),
             // 开源地址：点按用系统浏览器打开。
             //
             // 为什么放在这里（而不是项目主页那种独立入口）：它属于
             // 「这是谁做的、代码在哪」这类信息，与版本号同一层级；
             // 而设置页是用户想找这类信息的唯一去处。
-            SettingRow(
-              label: '开源地址',
-              subtitle: kRepoUrl,
-              onTap: _openRepo,
-            ),
+            SettingRow(label: '开源地址', subtitle: kRepoUrl, onTap: _openRepo),
             Padding(
               padding: const EdgeInsets.fromLTRB(Gaps.m, 0, Gaps.m, 12),
               child: Text(
@@ -579,7 +743,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 '本应用为个人学习用途的第三方客户端，仅供查询本人教务数据。'
                 '应用不保存密码（除非你主动勾选记住），仅在本机保存会话与偏好设置。'
                 '课表可离线查看。',
-                style: TextStyle(fontSize: 11, height: 1.6, color: context.textTertiary),
+                style: TextStyle(
+                  fontSize: 11,
+                  height: 1.6,
+                  color: context.textTertiary,
+                ),
               ),
             ),
           ],
@@ -600,8 +768,9 @@ class _SettingsPageState extends State<SettingsPage> {
   /// （这个坑在 PDF 下载那里踩过）。
   Future<void> _openRepo() async {
     try {
-      final bool? ok = await const MethodChannel('com.sdufe.hisdufe_jw/pdf')
-          .invokeMethod<bool>('openUrl', <String, String>{'url': kRepoUrl});
+      final bool? ok = await const MethodChannel(
+        'com.sdufe.hisdufe_jw/pdf',
+      ).invokeMethod<bool>('openUrl', <String, String>{'url': kRepoUrl});
       if (ok == true || !mounted) {
         return;
       }
@@ -619,18 +788,17 @@ class _SettingsPageState extends State<SettingsPage> {
     final List<SectionTime> draft = SectionTimeStore.all()
         .map((SectionTime s) => SectionTime(s.index, s.label, s.start, s.end))
         .toList();
-    final List<TextEditingController> start =
-        draft.map((SectionTime s) => TextEditingController(text: s.start)).toList();
-    final List<TextEditingController> end =
-        draft.map((SectionTime s) => TextEditingController(text: s.end)).toList();
+    final List<TextEditingController> start = draft
+        .map((SectionTime s) => TextEditingController(text: s.start))
+        .toList();
+    final List<TextEditingController> end = draft
+        .map((SectionTime s) => TextEditingController(text: s.end))
+        .toList();
 
     final bool? saved = await showDialog<bool>(
       context: context,
-      builder: (BuildContext ctx) => SectionTimeDialog(
-        draft: draft,
-        start: start,
-        end: end,
-      ),
+      builder: (BuildContext ctx) =>
+          SectionTimeDialog(draft: draft, start: start, end: end),
     );
 
     if (saved == true) {
@@ -650,28 +818,26 @@ class _SettingsPageState extends State<SettingsPage> {
         if (mounted && problem != null) {
           setState(() => _hint = problem!);
         }
-        for (final TextEditingController c in <TextEditingController>[...start, ...end]) {
+        for (final TextEditingController c in <TextEditingController>[
+          ...start,
+          ...end,
+        ]) {
           c.dispose();
         }
         return;
       }
-      await SectionTimeStore.saveAll(edited);
-      if (_reminderOn) {
-        // 时刻变了，已排定的提醒必须按新时刻重排，否则提醒仍指向旧时间
-        await _reschedule();
-      }
-      // 卡片也要跟着变：它的「上课时刻」「已上完判断」都来自周级载荷里的
-      // sections/sectionEnds。不推一次的话，作息改了卡片还按旧时刻显示
-      // （用户改完回到桌面，看到的还是老时间）。
-      await CardSnapshotStore.refresh(_app.timetable, _app.semesterStart);
       if (mounted) {
-        // 一次 setState 同时更新提示与摘要行（「第1大节 … 起，共 N 段」）——
-        // 摘要读的是 SectionTimeStore，不同步刷新的话保存成功了它还显示旧值，
-        // 看起来仍像「没生效」。
-        setState(() => _hint = '作息时间已保存');
+        await SectionTimeStore.saveAll(edited);
+        await _app.syncScheduleOutputs();
+        if (mounted) {
+          setState(() => _hint = '作息时间已保存');
+        }
       }
     }
-    for (final TextEditingController c in <TextEditingController>[...start, ...end]) {
+    for (final TextEditingController c in <TextEditingController>[
+      ...start,
+      ...end,
+    ]) {
       c.dispose();
     }
   }
@@ -685,12 +851,15 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (BuildContext ctx) => AlertDialog(
         title: const Text('恢复官方作息'),
-        content: const Text('将清除你自定义的节次时间，恢复为学校官方时刻表，'
-            '之后随官网自动更新。是否继续？'),
+        content: const Text(
+          '将清除你自定义的节次时间，恢复为学校官方时刻表，'
+          '之后随官网自动更新。是否继续？',
+        ),
         actions: <Widget>[
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('恢复'),
@@ -702,12 +871,7 @@ class _SettingsPageState extends State<SettingsPage> {
       return;
     }
     await SectionTimeStore.resetToDefault();
-    if (_reminderOn) {
-      // 时刻变了，已排定的提醒必须按新时刻重排，否则提醒仍指向旧时间
-      await _reschedule();
-    }
-    // 与手动编辑同理：作息变了，卡片的时刻也要跟着变
-    await CardSnapshotStore.refresh(_app.timetable, _app.semesterStart);
+    await _app.syncScheduleOutputs();
     if (mounted) {
       setState(() => _hint = '已恢复官方作息');
     }

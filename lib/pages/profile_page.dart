@@ -28,6 +28,7 @@ import '../data/avatar_store.dart';
 import '../data/page_cache.dart';
 import '../data/re_auth_service.dart';
 import '../model/models.dart';
+import '../network/qz_api.dart';
 import '../parser/profile_parser.dart';
 import '../theme/glass_kit.dart';
 import '../theme/theme.dart';
@@ -50,8 +51,11 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  final AppState _app = AppState.instance;
+  int _requestGeneration = 0;
   bool _loading = true;
   String _error = '';
+
   /// 操作类提示（如换头像失败）。与 _error 分开：那个是「整页加载失败」，
   /// 会替掉整个页面；这里只是「刚做的某件事没成功」，不该动已有内容。
   String _actionHint = '';
@@ -66,7 +70,7 @@ class _ProfilePageState extends State<ProfilePage> {
     _loadAvatar();
     // 先用内存缓存填满首帧，再交给 _load 决定要不要联网。
     // 这样切页回来（缓存还在内存里）不会闪一下加载态。
-    _profile = _loader().peek();
+    _profile = _loader(_app.api, _app.account).peek();
     _load();
   }
 
@@ -134,11 +138,13 @@ class _ProfilePageState extends State<ProfilePage> {
         content: const Text('将移除你设置的头像，恢复为应用默认图标。'),
         actions: <Widget>[
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('恢复')),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('恢复'),
+          ),
         ],
       ),
     );
@@ -171,8 +177,10 @@ class _ProfilePageState extends State<ProfilePage> {
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
                 ListTile(
-                  leading: Icon(Icons.photo_library_outlined,
-                      color: ctx.brandColor),
+                  leading: Icon(
+                    Icons.photo_library_outlined,
+                    color: ctx.brandColor,
+                  ),
                   title: const Text('换一张'),
                   onTap: () => Navigator.pop(ctx, 'pick'),
                 ),
@@ -202,6 +210,11 @@ class _ProfilePageState extends State<ProfilePage> {
     // 否则会话失效时只会给一句内联提示，逼迫用户再点一次「重试」。
     // 标记是一次性的（取走即清零），冷启动不受影响。
     interactive = interactive || ReAuthService.consumeUserIntent();
+    final QzApi session = _app.api;
+    final int generation = ++_requestGeneration;
+    bool current() => mounted && _app.isCurrentSession(session) &&
+        generation == _requestGeneration;
+    final PageDataLoader<StudentProfile> loader = _loader(session, _app.account, isCurrent: current);
     // 已有内容时不显示整屏加载态：切页回来应该立刻看到旧资料，
     // 新数据到了再替换（否则每次切页都闪一下「正在获取个人信息…」）。
     setState(() {
@@ -211,16 +224,14 @@ class _ProfilePageState extends State<ProfilePage> {
       }
     });
     try {
-      final PageLoadResult<StudentProfile> r = await _loader().load(force: force);
-      if (!mounted) {
-        return;
-      }
-      _applyProfile(r.data);
-      setState(() => _loading = false);
+      final PageLoadResult<StudentProfile> r = await loader.load(force: force);
+      if (!current()) return;
+      setState(() {
+        _applyProfile(r.data);
+        _loading = false;
+      });
     } catch (e) {
-      if (!mounted) {
-        return;
-      }
+      if (!current()) return;
       // 会话失效时**先尝试静默续期**（用已保存的账号密码 + OCR 自动登录），
       // 成功就直接重载，用户完全无感；只有续期也失败才置弹窗标记。
       final bool renewed = await ReAuthService.handlePageError(e, (String msg) {
@@ -230,8 +241,8 @@ class _ProfilePageState extends State<ProfilePage> {
           // 只在顶部提示这次刷新失败了
           _error = msg;
         });
-      }, interactive: interactive);
-      if (renewed && mounted) {
+      }, interactive: interactive, isCurrent: current);
+      if (renewed && current()) {
         await _load(force: force);
       }
     }
@@ -240,12 +251,19 @@ class _ProfilePageState extends State<ProfilePage> {
   /// 缓存 key 随账号变化，所以每次现取 —— 不能缓存在字段里：
   /// 登出再登录（换账号）时页面可能不重建，字段会留下上一个账号的 key，
   /// 后果是 B 读到 A 的缓存。
-  PageDataLoader<StudentProfile> _loader() => PageDataLoader<StudentProfile>(
-        key: PageCache.keyOf(AppState.instance.account, kCacheProfile),
-        fetch: AppState.instance.api.getProfileHtml,
-        parse: ProfileParser.parse,
-        ttl: kTtlProfile,
-      );
+  PageDataLoader<StudentProfile> _loader(
+    QzApi session,
+    String account, {
+    bool Function()? isCurrent,
+  }) => PageDataLoader<StudentProfile>(
+    key: PageCache.keyOf(account, kCacheProfile),
+    fetch: session.getProfileHtml,
+    isCurrent: isCurrent,
+    parse: ProfileParser.parse,
+    encodeCache: ProfileParser.encodeCache,
+    decodeCache: ProfileParser.decodeCache,
+    ttl: kTtlProfile,
+  );
 
   /// 把解析结果落进页面状态，并顺手同步姓名/学号到全局（顶部会显示）
   void _applyProfile(StudentProfile p) {
@@ -271,8 +289,12 @@ class _ProfilePageState extends State<ProfilePage> {
             onRefresh: () => _load(force: true),
             child: ListView(
               physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.fromLTRB(Gaps.page, appBarInset(context) + Gaps.page,
-                  Gaps.page, Gaps.page + Gaps.scrollTail),
+              padding: EdgeInsets.fromLTRB(
+                Gaps.page,
+                appBarInset(context) + Gaps.page,
+                Gaps.page,
+                Gaps.page + Gaps.scrollTail,
+              ),
               children: <Widget>[
                 if (_actionHint.isNotEmpty) ...<Widget>[
                   _actionHintBanner(),
@@ -304,7 +326,8 @@ class _ProfilePageState extends State<ProfilePage> {
           GroupTitle(s.title),
           GroupBox(
             children: <Widget>[
-              for (final ProfileField f in s.fields) _fieldRow(f, s.fields.last == f),
+              for (final ProfileField f in s.fields)
+                _fieldRow(f, s.fields.last == f),
             ],
           ),
           const SizedBox(height: Gaps.m),
@@ -353,8 +376,10 @@ class _ProfilePageState extends State<ProfilePage> {
           color: context.dangerColor.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(Gaps.radiusSm),
         ),
-        child: Text(_actionHint,
-            style: TextStyle(fontSize: 12, color: context.dangerColor)),
+        child: Text(
+          _actionHint,
+          style: TextStyle(fontSize: 12, color: context.dangerColor),
+        ),
       ),
     );
   }
@@ -449,8 +474,10 @@ class _ProfilePageState extends State<ProfilePage> {
                     color: Theme.of(context).colorScheme.primary,
                     shape: BoxShape.circle,
                     // 描边用卡片底色，把角标从头像上「切」出来
-                    border:
-                        Border.all(color: context.surfaceVariant, width: 1.5),
+                    border: Border.all(
+                      color: context.surfaceVariant,
+                      width: 1.5,
+                    ),
                   ),
                   child: Icon(
                     Icons.photo_camera,
@@ -472,10 +499,12 @@ class _ProfilePageState extends State<ProfilePage> {
   /// 这样离线、首次安装等拿不到资料的情况下，头部与齿轮依旧可用。
   Widget _header() {
     final StudentProfile? p = _profile;
-    final String name =
-        (p?.name.isNotEmpty ?? false) ? p!.name : AppState.instance.studentName;
-    final String sid =
-        (p?.studentId.isNotEmpty ?? false) ? p!.studentId : AppState.instance.studentId;
+    final String name = (p?.name.isNotEmpty ?? false)
+        ? p!.name
+        : AppState.instance.studentName;
+    final String sid = (p?.studentId.isNotEmpty ?? false)
+        ? p!.studentId
+        : AppState.instance.studentId;
     return SectionCard(
       child: Row(
         children: <Widget>[
@@ -495,9 +524,10 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
                 if (sid.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 3),
-                  Text('学号 $sid',
-                      style: TextStyle(
-                          fontSize: 12, color: context.textTertiary)),
+                  Text(
+                    '学号 $sid',
+                    style: TextStyle(fontSize: 12, color: context.textTertiary),
+                  ),
                 ],
               ],
             ),
@@ -514,8 +544,11 @@ class _ProfilePageState extends State<ProfilePage> {
                   width: 44,
                   height: 44,
                   alignment: Alignment.center,
-                  child: Icon(Icons.settings_outlined,
-                      size: 20, color: context.brandColor),
+                  child: Icon(
+                    Icons.settings_outlined,
+                    size: 20,
+                    color: context.brandColor,
+                  ),
                 ),
               ),
             ),
@@ -532,15 +565,18 @@ class _ProfilePageState extends State<ProfilePage> {
         border: last
             ? null
             : Border(
-                bottom: BorderSide(color: context.dividerColor, width: 0.5)),
+                bottom: BorderSide(color: context.dividerColor, width: 0.5),
+              ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
             width: 92,
-            child: Text(f.label,
-                style: TextStyle(fontSize: 13, color: context.textSecondary)),
+            child: Text(
+              f.label,
+              style: TextStyle(fontSize: 13, color: context.textSecondary),
+            ),
           ),
           Expanded(
             child: Text(

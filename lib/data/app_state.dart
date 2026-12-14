@@ -1,74 +1,28 @@
-/// 全局会话与应用状态
-///
-/// 从鸿蒙版 `data/AppState.ets` 移植。用单例 + ChangeNotifier，
-/// 界面通过 `ListenableBuilder` 订阅，替代鸿蒙版的 AppStorage。
-///
-/// ===== 两条不可动摇的产品行为 =====
-/// 1. **只看课表永远不打扰**：课表来自本地缓存，不需要联网。
-///    因此「会话失效」绝不能导致退出登录或弹窗 —— 启动时只做一次后台探测，
-///    发现了也仅仅记录，把后果推迟到「真正需要联网的那一刻」。
-/// 2. **换账号必须清干净**：内存缓存、卡片快照、上次学期、
-///    应用内提醒定时器都要清，否则 B 会看到 A 的数据、收到 A 的提醒。
+/// 当前账号、教务会话和课表的应用状态。
 library;
+
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../common/constants.dart';
 import '../model/models.dart';
 import '../network/cookie_jar.dart';
 import '../network/qz_api.dart';
+import 'avatar_store.dart';
+import 'card_snapshot_store.dart';
 import 'credential_store.dart';
 import 'elective_requirement_store.dart';
 import 'page_cache.dart';
-import 'reminder_service.dart';
-import 'card_snapshot_store.dart';
 import 'pref_store.dart';
+import 'reminder_service.dart';
 import 'timetable_store.dart';
 
-/// 会话探测结果：把「网络失败」与「会话失效」分开。
-///
-/// 两者都拿不到正常页面，但含义相反：会话失效意味着需要重新验证；
-/// 网络失败只说明此刻判断不了，**必须保持登录态不动**，
-/// 否则一出校园网就会被误踢回登录页。
 class SessionProbe {
-  SessionProbe(this.alive, this.networkError);
+  const SessionProbe(this.alive, this.networkError);
 
   final bool alive;
   final bool networkError;
-}
-
-/// 账号作用域清理钩子。
-///
-/// ===== 已经没人用了（保留着是为了说明来龙去脉）=====
-/// 这套钩子表当初是为「会话保活」服务的：那个模块反向依赖 AppState，
-/// 直接 import 会形成循环依赖，于是改用注册钩子。
-/// 保活功能后来整块移除，最后一个钩子也随之消失 ——
-/// 现在 `runAll()` 遍历的是一张**空表**，等于什么也不做。
-///
-/// 之所以还没删掉它：登出流程仍在调 `runAll()`（见 clearAccountScopedState），
-/// 而那一步本该承担「停掉跟账号绑定的后台行为」。真正需要在那里做的是
-/// **取消已排定的上课提醒**（否则 A 登出后提醒仍会响），
-/// 而 ReminderService 并不依赖 AppState，可以直接调 ——
-/// 见 clearAccountScopedState 里的实现。
-class AccountScopeHooks {
-  static final List<VoidCallback> _hooks = <VoidCallback>[];
-
-  static void register(VoidCallback hook) {
-    if (!_hooks.contains(hook)) {
-      _hooks.add(hook);
-    }
-  }
-
-  static void runAll() {
-    for (final VoidCallback h in List<VoidCallback>.from(_hooks)) {
-      try {
-        h();
-      } catch (_) {
-        // 单个钩子失败不应影响登出流程
-      }
-    }
-  }
-
-  static int get size => _hooks.length;
 }
 
 class AppState extends ChangeNotifier {
@@ -76,180 +30,263 @@ class AppState extends ChangeNotifier {
 
   static final AppState instance = AppState._();
 
-  final CookieJar jar = CookieJar();
-  QzApi? _api;
-  QzApi get api => _api ??= QzApi(jar);
+  QzApi _api = QzApi(CookieJar());
+
+  @visibleForTesting
+  void useApiForTest(QzApi api) => _api = api;
+  QzApi get api => _api;
+
+  void expirePendingLogin(QzApi session) {
+    if (!loggedIn && isCurrentSession(session)) {
+      session.jar.clear();
+      _api = QzApi(CookieJar());
+    }
+  }
+
+  CookieJar get jar => _api.jar;
+
+  Future<void> _writes = Future<void>.value();
+  Future<void>? _logoutInFlight;
+  bool get loggingOut => _logoutInFlight != null;
 
   bool _loggedIn = false;
   bool get loggedIn => _loggedIn;
-
-  String account = '';
+  String _account = '';
+  String get account => _account;
   String studentName = '';
   String studentId = '';
-
-  /// 会话失效、等待用户重新验证
   bool reauthPending = false;
-
-  /// 是否已保存账号密码
   bool hasCredential = false;
-
-  /// 当前周（0 表示未知）
   int currentWeek = 0;
 
-  /// 开学日期（第 1 周周一，YYYY-MM-DD）
   String semesterStart = '';
+  String _reminderSemester = '';
+  String get reminderSemester => _reminderSemester;
+  Timetable? _timetable;
+  Timetable? get timetable => _timetable;
+  Timetable? _reminderTimetable;
+  Timetable? get reminderTimetable => _reminderTimetable;
+  int _reminderSync = 0;
 
-  /// 已加载的课表。**只缓存课表**，其余一律实时取。
-  Timetable? timetable;
+  bool isCurrentSession(QzApi session) =>
+      identical(_api, session) && !loggingOut;
+
+  Future<T> _write<T>(Future<T> Function() work) {
+    final Future<T> result = _writes.then((_) => work());
+    _writes = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
 
   Future<void> init() async {
     await PrefStore.init();
+    await PageCache.removeLegacyProfiles();
     semesterStart = PrefStore.loadSemesterStart();
-    account = PrefStore.loadAccount();
+    _reminderSemester = PrefStore.getText(kKeySemesterStartTerm);
+    if (semesterStart.isNotEmpty && _reminderSemester.isEmpty) {
+      _reminderSemester = PrefStore.loadLastSemester();
+      await PrefStore.putText(kKeySemesterStartTerm, _reminderSemester);
+    }
+    _account = PrefStore.loadAccount();
     currentWeek = PrefStore.loadWeekAlignValue();
-    jar.deserialize(PrefStore.loadCookie());
     notifyListeners();
   }
 
-  /// 从持久化恢复会话。
-  ///
-  /// 只要有已保存的 cookie 就**乐观进入主界面**，不阻塞等待服务器校验；
-  /// 校验放到后台，且只有服务器明确要求重新登录才算失效。
+  /// 先恢复本地会话，让离线课表可以立即打开。校验放在后台。
   Future<bool> restoreSession() async {
     final String saved = PrefStore.loadCookie();
-    if (saved.isEmpty) {
-      // 没有本地会话。**刻意不在这里判定「未登录」**：
-      // 密钥库里可能还有账号密码，壳层会据此自动重新登录
-      // （见 AppShell._restore）—— 这才是「用户无需感知」。
-      // 这里只如实报告「没有可恢复的会话」。
+    if (saved.isEmpty || account.isEmpty || loggingOut) {
       return false;
     }
     jar.deserialize(saved);
     _loggedIn = true;
+    studentId = account;
     notifyListeners();
-    // fire-and-forget：失败也不影响已进入的界面
-    verifySessionInBackground().catchError((Object _) {});
+    unawaited(verifySessionInBackground());
     return true;
   }
 
-  /// 后台校验会话。
-  ///
-  /// **无论结果如何都不退出登录、不弹窗**：用户可能只是想看课表，
-  /// 而课表是本地缓存。会话失效的后果推迟到真正需要联网时。
+  /// 网络不通和会话过期都保留已恢复的离线状态。
   Future<void> verifySessionInBackground() async {
+    final QzApi session = api;
     final SessionProbe probe = await probeSession();
-    if (probe.networkError) {
+    if (!isCurrentSession(session) || probe.networkError || probe.alive) {
       return;
     }
-    if (probe.alive) {
-      return;
+    final bool saved = await CredentialStore.exists();
+    if (isCurrentSession(session)) {
+      hasCredential = saved;
+      notifyListeners();
     }
-    hasCredential = await _credentialExists();
-    notifyListeners();
   }
 
-  /// 探测一次会话是否有效；有效时回写服务器轮换过的 cookie。
   Future<SessionProbe> probeSession() async {
+    final QzApi session = api;
     try {
-      final bool alive = await api.isSessionAlive();
-      if (alive) {
-        await PrefStore.saveCookie(jar.serialize());
-        return SessionProbe(true, false);
+      final bool alive = await session.isSessionAlive();
+      if (!isCurrentSession(session)) {
+        return const SessionProbe(false, true);
       }
-      return SessionProbe(false, false);
+      if (alive) {
+        await persistSession();
+      }
+      return SessionProbe(alive && isCurrentSession(session), false);
     } catch (_) {
-      return SessionProbe(false, true);
+      return const SessionProbe(false, true);
     }
   }
 
-  Future<bool> _credentialExists() => CredentialStore.exists();
-
-  /// 登录成功后
-  Future<void> onLoggedIn(String acct) async {
+  /// 初次登录和同账号续期共用一个提交点。退出后旧 API 的响应无法提交。
+  Future<bool> onLoggedIn(
+    String acct, {
+    required QzApi session,
+    String? password,
+    bool? rememberPassword,
+  }) => _write(() async {
+    if (!isCurrentSession(session) ||
+        acct.isEmpty ||
+        (loggedIn && account != acct)) {
+      return false;
+    }
+    // 首次登录页可从旧账号切到新账号，此时丢弃旧的页面数据和选择。
     if (account.isNotEmpty && account != acct) {
-      // 换账号：清掉上一个账号的内存缓存，避免串号。
-      // 同一账号重新登录（会话续期）则保留，省去白取一遍。
-      timetable = null;
+      await PrefStore.clearCookie();
+      await _clearAccount(account);
+      if (!isCurrentSession(session)) {
+        return false;
+      }
     }
-    account = acct;
-    await PrefStore.saveCookie(jar.serialize());
+    if (rememberPassword != null) {
+      await PrefStore.saveRemember(false);
+      await CredentialStore.clear();
+      if (rememberPassword && password != null && isCurrentSession(session)) {
+        bool stored = false;
+        try {
+          await CredentialStore.save(acct, password);
+          stored = true;
+        } catch (_) {
+          await CredentialStore.clear();
+        }
+        if (isCurrentSession(session)) {
+          await PrefStore.saveRemember(stored);
+        } else if (stored) {
+          await CredentialStore.clear();
+        }
+      }
+    }
+    if (!isCurrentSession(session)) {
+      return false;
+    }
+    await PrefStore.saveAccount(acct);
+    await PrefStore.saveCookie(session.jar.serialize());
+    final bool saved = await CredentialStore.exists();
+    if (!isCurrentSession(session)) {
+      return false;
+    }
+    _account = acct;
+    studentId = acct;
+    hasCredential = saved;
     _loggedIn = true;
-    if (acct.isNotEmpty) {
-      await PrefStore.saveAccount(acct);
-      studentId = acct;
-    }
     reauthPending = false;
     notifyListeners();
+    return true;
+  });
+
+  Future<void> persistSession() {
+    final QzApi session = api;
+    return _write(() async {
+      if (loggedIn && isCurrentSession(session)) {
+        await PrefStore.saveCookie(session.jar.serialize());
+      }
+    });
   }
 
-  Future<void> persistSession() async {
-    if (!jar.isEmpty) {
-      await PrefStore.saveCookie(jar.serialize());
-    }
-  }
+  /// 供依赖旧接口的调用方读取当前账号。
+  Future<String> resolveAccount() async => account;
 
-  /// 当前账号（用于课表缓存分片）
-  Future<String> resolveAccount() async {
-    if (account.isNotEmpty) {
-      return account;
-    }
-    final String saved = PrefStore.loadAccount();
-    if (saved.isNotEmpty) {
-      account = saved;
-      return saved;
-    }
-    return '';
-  }
+  Future<void> saveScheduleWeek(String week, QzApi session) => _write(() async {
+    if (isCurrentSession(session)) await PrefStore.saveLastWeek(week);
+  });
 
-  /// 退出登录：清内存缓存 + 取消提醒 + 清持久化键。
-  ///
-  /// 刻意**不删**课表文件：它按「账号+学期」分文件保存，
-  /// 换回原账号时要能读回本地修改（见 PrefStore.clearAccountScoped 说明）。
-  Future<void> logout() async {
+  Future<void> saveScoreSemester(String semester, QzApi session) =>
+      _write(() async {
+        if (isCurrentSession(session)) {
+          await PrefStore.saveLastScoreSemester(semester);
+        }
+      });
+
+  /// 先换掉网络会话，再清理持久化状态。按账号保存的课表和本地编辑会保留。
+  Future<void> logout() {
+    final Future<void>? running = _logoutInFlight;
+    if (running != null) {
+      return running;
+    }
+    final String oldAccount = account;
+    PageCache.invalidateAll();
     jar.clear();
-    await PrefStore.clearCookie();
-    await clearAccountScopedState();
-    account = '';
+    _api = QzApi(CookieJar());
+    _loggedIn = false;
+    _account = '';
     studentName = '';
     studentId = '';
-    _loggedIn = false;
+    hasCredential = false;
+    reauthPending = false;
+    _timetable = null;
+    _reminderTimetable = null;
+    _reminderSync++;
+    // Stop alarms immediately, even if an earlier Keystore write is still finishing.
+    final Future<void> stopped = _cancelNotifications();
+    final Future<void> cardCleared = CardSnapshotStore.clear().catchError((
+      Object _,
+    ) {
+      debugPrint('[session] widget cleanup failed');
+    });
+    final Future<void> cleanup = _write(() async {
+      try {
+        await Future.wait<void>(<Future<void>>[
+          PrefStore.clearCookie(),
+          _clearAccount(oldAccount, clearOutputs: false),
+          stopped,
+          cardCleared,
+        ]);
+      } catch (_) {
+        debugPrint('[session] logout cleanup incomplete');
+      }
+    });
+    _logoutInFlight = cleanup.whenComplete(() {
+      _logoutInFlight = null;
+      notifyListeners();
+    });
     notifyListeners();
+    return _logoutInFlight!;
   }
 
-  Future<void> clearAccountScopedState() async {
-    // 1) 停掉跟账号绑定的后台行为：**取消已排定的上课提醒**。
-    //
-    // 这一步曾经是空的：原先靠 AccountScopeHooks 让各模块自己注册清理动作，
-    // 而唯一注册过它的「会话保活」已被移除，于是登出后 A 的课程提醒
-    // 仍留在系统里继续响 —— 换 B 登录后甚至会按 A 的课表提醒他。
-    // ReminderService 不依赖 AppState，可以直接调用（原先那句
-    // 「直接引用会形成循环依赖」是给保活模块写的，ReminderService 不适用）。
+  Future<void> _cancelNotifications() async {
     try {
-      await ReminderService.cancelAll();
+      await ReminderService.cancelCourseReminders();
     } catch (_) {
-      // 取消失败不应阻塞登出
+      debugPrint('[session] notification cleanup failed');
     }
-    AccountScopeHooks.runAll();
-    // 2) 内存缓存
-    timetable = null;
-    // 2b) 页面缓存（成绩/培养方案/通选/个人信息/空教室原文）。
-    //     **必须清**：缓存内容是上一个账号的数据。磁盘层按账号前缀分文件，
-    //     不清就长期留在设备上；内存层更直接 —— 同一次进程内换个账号登录，
-    //     新的 key 碰不到旧条目，但旧数据仍在内存里（且如果账号串恰好相同，
-    //     还会被直接命中）。必须在下面 clearAccountScoped 清掉账号之前调用。
-    await PageCache.clearAccount(account);
-    // 3) 通选课要求学分是按**专业**录的，同机换账号（不同专业）要求不同，
-    //    留着会让 B 以 A 的要求判断达标。
-    //    必须在 clearAccount() 之前取账号 —— 它下面就会被清掉。
-    await ElectiveRequirementStore.clearAccount(account);
-    // 4) 持久化里跟账号绑定的键
-    await PrefStore.clearAccountScoped();
-    // 5) 等待重新验证标记
-    reauthPending = false;
+  }
+
+  Future<void> _clearAccount(
+    String oldAccount, {
+    bool clearOutputs = true,
+  }) async {
+    await Future.wait(<Future<void>>[
+      if (clearOutputs) _cancelNotifications(),
+      if (clearOutputs) CardSnapshotStore.clear(),
+      // 头像文件是全局固定路径（不按账号分片），换账号 / 退出必须清掉，
+      // 否则下一个账号会在「我的」页看到上一位用户的照片。
+      AvatarStore.clear().catchError((Object _) {}),
+      PageCache.clearAccount(oldAccount),
+      ElectiveRequirementStore.clearAccount(oldAccount),
+      CredentialStore.clear(),
+      PrefStore.clearAccountScoped(),
+    ]);
   }
 
   void markReauthPending() {
-    if (!reauthPending) {
+    if (loggedIn && !reauthPending) {
       reauthPending = true;
       notifyListeners();
     }
@@ -262,41 +299,142 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void setSemesterStart(String date) {
+  Future<void> setSemesterStart(String date, {String? semester}) async {
+    // 本地周次设置不依赖登录；仅网络会话提交需要 session guard。
+    final QzApi session = api;
+    final String term =
+        semester ??
+        (reminderSemester.isNotEmpty
+            ? reminderSemester
+            : timetable?.semester ?? '');
+    if (_reminderSemester != term) {
+      _reminderTimetable = null;
+    }
     semesterStart = date;
-    PrefStore.saveSemesterStart(date);
+    _reminderSemester = term;
     notifyListeners();
+    await _write(() async {
+      if (isCurrentSession(session)) {
+        await PrefStore.saveSemesterStart(date);
+        await PrefStore.putText(kKeySemesterStartTerm, term);
+      }
+    });
+    if (loggedIn && isCurrentSession(session)) {
+      await syncScheduleOutputs();
+    }
   }
 
   void setCurrentWeek(int week) {
     if (currentWeek != week) {
       currentWeek = week;
-      PrefStore.saveWeekAlignValue(week);
+      unawaited(PrefStore.saveWeekAlignValue(week));
       notifyListeners();
     }
   }
 
-  /// 保存课表并写缓存
-  Future<bool> saveTimetable(Timetable tt) async {
-    timetable = tt;
-    final String acct = await resolveAccount();
-    final bool ok = await TimetableStore.save(acct, tt.semester, tt);
-    notifyListeners();
-    return ok;
+  /// 只允许发起读取或编辑的会话提交课表。
+  Future<bool> applyTimetable(
+    Timetable tt,
+    QzApi session, {
+    required bool save,
+    bool requireSaved = false,
+    bool Function()? isCurrent,
+  }) async {
+    bool current() =>
+        loggedIn && isCurrentSession(session) && (isCurrent?.call() ?? true);
+    if (!current() || account.isEmpty) return false;
+    final String acct = account;
+    final bool saved = await _write(() async {
+      if (!current()) return false;
+      final bool written =
+          !save ||
+          tt.semester.isNotEmpty &&
+              await TimetableStore.save(acct, tt.semester, tt);
+      if (!current() || (requireSaved && !written)) return false;
+      if (tt.semester.isNotEmpty) await PrefStore.saveLastSemester(tt.semester);
+      if (!current()) return false;
+      if (semesterStart.isNotEmpty &&
+          reminderSemester.isEmpty &&
+          tt.semester.isNotEmpty) {
+        _reminderSemester = tt.semester;
+        await PrefStore.putText(kKeySemesterStartTerm, tt.semester);
+        if (!current()) return false;
+      }
+      _timetable = tt;
+      if (tt.semester == reminderSemester) _reminderTimetable = tt;
+      return written;
+    });
+    if (current()) {
+      // 手机系统的排期与桌面卡片不阻塞课表首屏。
+      unawaited(syncScheduleOutputs());
+    }
+    return saved && current();
   }
 
-  /// 把所有「会影响桌面卡片」的东西重新推给卡片。
-  ///
-  /// 为什么要有这个统一入口：卡片显示的内容由三样东西共同决定 ——
-  /// 课表、开学日期、节次作息。任何一样变了都得推一次，否则卡片就停在
-  /// 旧数据上。这些改动散落在课表页、设置页、生命周期回调等多处，
-  /// 靠「每个调用点自己记得调一次」必然会漏（实测就漏了「改作息」那条）。
-  /// 因此收口到这里：谁改了这三者之一，调一次它就够了。
-  ///
-  /// 内部已保证不抛异常（见 [CardSnapshotStore.refresh]），
-  /// 因此调用方不必再包 try —— 这一点很重要：它常被 await 在
-  /// 「加载课表」的链路上，那里任何异常都会被误判成会话失效。
-  Future<void> pushCardSnapshot() async {
-    await CardSnapshotStore.refresh(timetable, semesterStart);
+  Future<void> pushCardSnapshot({
+    Timetable? timetable,
+    QzApi? session,
+    int? generation,
+  }) async {
+    final QzApi expectedSession = session ?? api;
+    final int expectedGeneration = generation ?? _reminderSync;
+    bool current() =>
+        loggedIn &&
+        isCurrentSession(expectedSession) &&
+        expectedGeneration == _reminderSync;
+    if (!current()) {
+      return;
+    }
+    final Timetable? tt =
+        timetable ??
+        (reminderSemester.isEmpty ? this.timetable : _reminderTimetable);
+    final String startMonday = semesterStart;
+    await CardSnapshotStore.refresh(tt, startMonday, isCurrent: current);
+  }
+
+  Future<void> syncReminders() => _syncCalendarOutputs(includeCard: false);
+
+  Future<void> syncScheduleOutputs() async {
+    try {
+      await _syncCalendarOutputs(includeCard: true);
+    } catch (_) {
+      debugPrint('[reminder] timetable sync failed');
+    }
+  }
+
+  Future<void> _syncCalendarOutputs({required bool includeCard}) async {
+    if (!loggedIn || loggingOut) return;
+    final QzApi session = api;
+    final int generation = ++_reminderSync;
+    final String term = reminderSemester;
+    final String start = semesterStart;
+    Timetable? tt = timetable?.semester == term
+        ? timetable
+        : _reminderTimetable;
+    if (tt == null &&
+        (includeCard || PrefStore.loadReminderOn()) &&
+        term.isNotEmpty) {
+      tt = await TimetableStore.load(account, term);
+    }
+    if (!isCurrentSession(session) || generation != _reminderSync) return;
+    _reminderTimetable = tt;
+    final List<Future<void>> operations = <Future<void>>[];
+    if (includeCard) {
+      operations.add(
+        pushCardSnapshot(
+          timetable: tt,
+          session: session,
+          generation: generation,
+        ),
+      );
+    }
+    // Do this check immediately before creating the reminder operation. There
+    // is no await between the check and the call, so logout cannot interleave
+    // in the middle of that handoff. ReminderService then serializes the
+    // operation with the logout cancellation.
+    if (isCurrentSession(session) && generation == _reminderSync) {
+      operations.add(ReminderService.reschedule(tt, start));
+    }
+    await Future.wait<void>(operations);
   }
 }

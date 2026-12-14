@@ -1,8 +1,12 @@
 package com.sdufe.hisdufe_jw
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -34,6 +38,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "com.sdufe.hisdufe_jw/pdf"
+        private const val SETTINGS_CHANNEL = "com.sdufe.hisdufe_jw/settings"
 
         /** 只在本 Activity 内使用，与其它插件的结果码不会冲突 */
         private const val SAVE_REQUEST_CODE = 4711
@@ -62,6 +67,48 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SETTINGS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "batteryOptimizationExempt" -> {
+                        val power = getSystemService(PowerManager::class.java)
+                        result.success(power?.isIgnoringBatteryOptimizations(packageName))
+                    }
+                    "openBatteryOptimizationSettings" -> result.success(
+                        openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            || openSettings(appDetailsIntent()),
+                    )
+                    "openNotificationSettings" -> {
+                        val opened = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && openSettings(
+                            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                .putExtra(Settings.EXTRA_CHANNEL_ID, "class_reminder"),
+                        )
+                        val appNotifications = opened || (
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && openSettings(
+                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+                            )
+                        )
+                        result.success(appNotifications || openSettings(appDetailsIntent()))
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun appDetailsIntent() = Intent(
+        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.fromParts("package", packageName, null),
+    )
+
+    private fun openSettings(intent: Intent): Boolean = try {
+        startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
 
     /**

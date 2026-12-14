@@ -22,14 +22,17 @@ class WeekService {
   ///
   /// 会吸附到那一周的周一：教务的周次以周一为界，用户随手填个周三
   /// 会让整学期周次偏移。
-  static Future<void> setStartMonday(String dateText) async {
+  static Future<void> setStartMonday(String dateText, {String? semester}) async {
     final DateParts? p = WeekCalc.parse(dateText);
     if (p == null) {
       throw const FormatException('invalid date');
     }
     final DateTime mon =
         WeekCalc.mondayOf(DateTime(p.year, p.month, p.day));
-    AppState.instance.setSemesterStart(WeekCalc.fromDate(mon));
+    await AppState.instance.setSemesterStart(
+      WeekCalc.fromDate(mon),
+      semester: semester,
+    );
   }
 
   /// 与系统时间对齐当前周

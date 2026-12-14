@@ -10,18 +10,7 @@
 /// 所以切到它从不闪加载态。本文件把这套做法抽成通用的两层缓存，
 /// 供其余页面复用。
 ///
-/// ===== 为什么缓存**服务器原文**而不是解析后的模型 =====
-/// 一个自然的想法是「缓存解析结果」，但那要手写每个模型的 toJson/fromJson
-/// （成绩记录、培养方案、通选修读…十来个类）。那会引入一类很难发现的
-/// 静默错误：**模型加了字段，序列化器忘了同步** —— 症状是「在线正常、
-/// 离线缺字段」，而且不会有任何报错。本仓库已经吃过同类亏
-/// （数据流两处不同步，见 docs/技术笔记.md「移植中修掉的缺陷」）。
-///
-/// 缓存原文则完全没有序列化代码：解析器本来就是「解读这些页面」的
-/// 唯一真相，缓存的数据也走同一条解析路径。代价是进页面时解析一次
-/// （实测课表 3ms、成绩 0.8ms、培养方案 17ms、个人信息 2.4ms），
-/// 相比省下的网络往返可以忽略；而修好解析器的 bug 后，**缓存里的旧数据
-/// 会自动被重新正确解读**，不需要刷新缓存或改版本号。
+/// 默认缓存服务器原文。学籍卡片先过滤敏感字段，再编码解析结果。
 ///
 /// ===== 三层结构与取数规则 =====
 /// ```
@@ -38,11 +27,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
-/// 一条缓存记录：原文 + 抓取时刻
+/// 一条缓存记录：页面数据和抓取时刻
 class CachedPage {
   CachedPage(this.body, this.fetchedAt);
 
-  /// 服务器返回的**原始页面文本**
+  /// 服务器原文或编码后的解析结果。
   final String body;
 
   /// 抓取时刻（毫秒时间戳）。TTL 判断只用它 ——
@@ -77,12 +66,24 @@ class PageCache {
   static const int _version = 1;
 
   static Directory? _cachedDir;
+  static int _generation = 0;
+  static final Map<String, Future<void>> _writes = <String, Future<void>>{};
+
+  /// 立即失效所有已开始的读取/写入（例如登出时）。
+  static void invalidateAll() {
+    _generation++;
+    _memory.clear();
+  }
 
   /// 拼缓存 key。
   ///
   /// 用 `|` 分隔各段，顺序固定为「账号 | 页面名 | 变体…」。
   /// 变体用于有参数的数据：成绩按学期、空教室按查询条件。
-  static String keyOf(String account, String name, [List<String> variants = const <String>[]]) {
+  static String keyOf(
+    String account,
+    String name, [
+    List<String> variants = const <String>[],
+  ]) {
     final StringBuffer b = StringBuffer();
     b.write(account.isEmpty ? '_' : account);
     b.write('|');
@@ -99,13 +100,14 @@ class PageCache {
 
   /// 读磁盘层；不存在或损坏返回 null，并顺手清掉坏文件
   static Future<CachedPage?> readDisk(String key) async {
+    final int generation = _generation;
     final File? f = await _fileFor(key);
     if (f == null || !await f.exists()) {
       return null;
     }
     try {
       final String text = await f.readAsString();
-      if (text.isEmpty) {
+      if (_generation != generation || text.isEmpty) {
         return null;
       }
       final Object? decoded = jsonDecode(text);
@@ -126,8 +128,7 @@ class PageCache {
       }
       final CachedPage page = CachedPage(body, at);
       // 读出来就放进内存层：同一次进程内再进这个页面就不用再读盘
-      _memory[key] = page;
-      return page;
+      return _memory.putIfAbsent(key, () => page);
     } catch (e) {
       // 文件损坏（写到一半被杀、磁盘满…）→ 删掉它，让下次走网络。
       // 不删的话每次进页面都会重复解析失败、白等一次 IO。
@@ -137,28 +138,53 @@ class PageCache {
     }
   }
 
-  /// 写入两层（磁盘失败不影响内存层：本次会话仍然受益）
-  static Future<void> write(String key, String body) async {
+  /// 同一 key 的写入按顺序提交，写到一半的文件不会被读到。
+  static Future<void> write(
+    String key,
+    String body, {
+    int? expectedGeneration,
+    bool Function()? isCurrent,
+  }) {
+    final int generation = expectedGeneration ?? _generation;
+    bool current() => generation == _generation && (isCurrent?.call() ?? true);
+    final Future<void> previous = _writes[key] ?? Future<void>.value();
+    final Future<void> write = previous.then((_) => _write(key, body, current));
+    _writes[key] = write;
+    return write.whenComplete(() {
+      if (identical(_writes[key], write)) _writes.remove(key);
+    });
+  }
+
+  static Future<void> _write(
+    String key,
+    String body,
+    bool Function() current,
+  ) async {
+    if (!current()) return;
     final CachedPage page = CachedPage(body, DateTime.now().millisecondsSinceEpoch);
-    _memory[key] = page;
-    final File? f = await _fileFor(key);
-    if (f == null) {
-      return;
+    final File? file = await _fileFor(key);
+    if (!current()) return;
+    if (file != null) {
+      final File pending = File('${file.path}.tmp');
+      try {
+        await pending.writeAsString(jsonEncode(<String, Object>{
+          'v': _version,
+          'at': page.fetchedAt,
+          'body': body,
+        }), flush: true);
+        if (current()) await pending.rename(file.path);
+      } catch (_) {
+        debugPrint('[cache] write failed');
+      } finally {
+        await _deleteQuietly(pending);
+      }
     }
-    try {
-      final Map<String, Object> out = <String, Object>{
-        'v': _version,
-        'at': page.fetchedAt,
-        'body': body,
-      };
-      await f.writeAsString(jsonEncode(out), flush: true);
-    } catch (e) {
-      debugPrint('[cache] write failed: $key');
-    }
+    if (current()) _memory[key] = page;
   }
 
   /// 删除某个 key 的两层缓存
   static Future<void> remove(String key) async {
+    await _writes[key];
     _memory.remove(key);
     final File? f = await _fileFor(key);
     if (f != null) {
@@ -172,26 +198,49 @@ class PageCache {
   /// 这个动作是「换账号后 B 不能看到 A 的数据」这条边界的最后一环 ——
   /// 漏了它，B 进成绩页会先看到 A 的成绩、再被网络响应覆盖。
   static Future<void> clearAccount(String account) async {
-    if (account.isEmpty) {
-      return;
-    }
-    final String prefix = '$account|';
+    _generation++;
+    final String prefix = '${account.isEmpty ? '_' : account}|';
     _memory.removeWhere((String k, CachedPage _) => k.startsWith(prefix));
+    await Future.wait(_writes.values.toList());
 
     final Directory? d = await _dir();
     if (d == null) {
       return;
     }
     try {
-      final String filePrefix = '${_safe(account)}_';
+      final String filePrefix = _safe(prefix);
       await for (final FileSystemEntity e in d.list()) {
         final String name = e.uri.pathSegments.last;
-        if (name.startsWith(filePrefix)) {
-          await _deleteQuietly(File(e.path));
+        if (e is File && name.startsWith(filePrefix)) {
+          await _deleteQuietly(e);
         }
       }
     } catch (e) {
       debugPrint('[cache] clear failed for account');
+    }
+  }
+
+  /// 清掉旧版本按账号缓存的学籍 HTML。
+  static Future<void> removeLegacyProfiles() async {
+    const legacyPage = '|profile';
+    const legacyFile = '_%007cprofile.json';
+    _memory.removeWhere((String key, CachedPage _) => key.endsWith(legacyPage));
+    final Directory? directory = await _dir();
+    if (directory == null) {
+      return;
+    }
+    try {
+      await for (final FileSystemEntity entry in directory.list(
+        followLinks: false,
+      )) {
+        final String name = entry.uri.pathSegments.last;
+        if (entry is File &&
+            (name.endsWith(legacyFile) || name.endsWith('$legacyFile.tmp'))) {
+          await _deleteQuietly(entry);
+        }
+      }
+    } on FileSystemException {
+      debugPrint('[cache] legacy profile cleanup failed');
     }
   }
 
@@ -211,11 +260,14 @@ class PageCache {
       return;
     }
     try {
-      await f.writeAsString(jsonEncode(<String, Object>{
-        'v': _version,
-        'at': page.fetchedAt,
-        'body': body,
-      }), flush: true);
+      await f.writeAsString(
+        jsonEncode(<String, Object>{
+          'v': _version,
+          'at': page.fetchedAt,
+          'body': body,
+        }),
+        flush: true,
+      );
     } catch (e) {
       // 忽略
     }
@@ -274,17 +326,23 @@ class PageCache {
     final int bar = key.indexOf('|');
     final String account = bar > 0 ? key.substring(0, bar) : key;
     final String rest = bar > 0 ? key.substring(bar) : '';
-    final String safeAccount = account.replaceAll(RegExp(r'[^0-9a-zA-Z._-]'), '_');
+    final String safeAccount = account.replaceAll(
+      RegExp(r'[^0-9a-zA-Z._-]'),
+      '_',
+    );
     if (rest.isEmpty) {
       return safeAccount;
     }
     // 只对「非字母数字」的字节做转义，可读性比纯 hex 好一些
     final StringBuffer b = StringBuffer();
     for (final int c in rest.codeUnits) {
-      final bool plain = (c >= 0x30 && c <= 0x39) ||   // 0-9
-          (c >= 0x41 && c <= 0x5A) ||                   // A-Z
-          (c >= 0x61 && c <= 0x7A) ||                   // a-z
-          c == 0x2E || c == 0x2D || c == 0x5F;          // . - _
+      final bool plain =
+          (c >= 0x30 && c <= 0x39) || // 0-9
+          (c >= 0x41 && c <= 0x5A) || // A-Z
+          (c >= 0x61 && c <= 0x7A) || // a-z
+          c == 0x2E ||
+          c == 0x2D ||
+          c == 0x5F; // . - _
       if (plain) {
         b.writeCharCode(c);
       } else {
@@ -339,12 +397,31 @@ class PageLoadResult<T> {
 /// 其余（读内存、读盘、判断要不要联网、写回两层）都由本类负责，
 /// 这样五个页面的取数逻辑完全一致，不会各写各的、渐渐走偏。
 class PageDataLoader<T> {
-  const PageDataLoader({
+  PageDataLoader({
     required this.key,
     required this.fetch,
     required this.parse,
     required this.ttl,
-  });
+    this.encodeCache,
+    this.decodeCache,
+    this.isCurrent,
+  }) : _generation = PageCache._generation;
+
+  final int _generation;
+  final String Function(T data)? encodeCache;
+  final T Function(String body)? decodeCache;
+  final bool Function()? isCurrent;
+
+  bool get _active =>
+      _generation == PageCache._generation && (isCurrent?.call() ?? true);
+
+  T _parseCache(String body) => (decodeCache ?? parse)(body);
+
+  void _checkActive() {
+    if (!_active) {
+      throw StateError('请求已失效');
+    }
+  }
 
   /// 缓存 key（必须含账号，见 [PageCache.keyOf]）
   final String key;
@@ -365,11 +442,11 @@ class PageDataLoader<T> {
   /// 再 `await load()` 决定要不要联网 —— 这样切页完全没有加载态闪烁。
   T? peek() {
     final CachedPage? hit = PageCache.peek(key);
-    if (hit == null) {
+    if (!_active || hit == null) {
       return null;
     }
     try {
-      return parse(hit.body);
+      return _parseCache(hit.body);
     } catch (e) {
       // 内存里的原文解析失败（解析器改过了？）→ 当作没有，
       // 让 load() 去读磁盘或走网络。不删内存，磁盘层还有机会。
@@ -384,12 +461,16 @@ class PageDataLoader<T> {
   /// 那种场景下不能复用 [load] —— load 在缓存过期时会去联网，
   /// 而这时联网正是刚刚失败的那件事，再走一遍只是白等一次超时。
   Future<T?> loadCached() async {
-    final CachedPage? hit = PageCache.peek(key) ?? await PageCache.readDisk(key);
-    if (hit == null) {
+    if (!_active) {
+      return null;
+    }
+    final CachedPage? hit =
+        PageCache.peek(key) ?? await PageCache.readDisk(key);
+    if (!_active || hit == null) {
       return null;
     }
     try {
-      return parse(hit.body);
+      return _parseCache(hit.body);
     } catch (e) {
       debugPrint('[cache] parse failed (cached): $key');
       return null;
@@ -403,21 +484,23 @@ class PageDataLoader<T> {
   /// 但**不会**因为失败就把已有缓存丢掉（调用方拿到异常后
   /// 仍然可以继续显示 `peek()` 到的旧内容）。
   Future<PageLoadResult<T>> load({bool force = false}) async {
+    _checkActive();
     // 1) 内存层
     final CachedPage? mem = PageCache.peek(key);
     if (mem != null && !force && !mem.isStale(ttl)) {
       try {
-        return PageLoadResult<T>(parse(mem.body), PageDataSource.memory);
+        return PageLoadResult<T>(_parseCache(mem.body), PageDataSource.memory);
       } catch (e) {
         debugPrint('[cache] parse failed (memory), falling back: $key');
       }
     }
 
     // 2) 磁盘层（readDisk 命中时会写回内存层）
-    final CachedPage? disk = await PageCache.readDisk(key);
+    final CachedPage? disk = force ? null : await PageCache.readDisk(key);
+    _checkActive();
     if (disk != null && !force && !disk.isStale(ttl)) {
       try {
-        return PageLoadResult<T>(parse(disk.body), PageDataSource.disk);
+        return PageLoadResult<T>(_parseCache(disk.body), PageDataSource.disk);
       } catch (e) {
         debugPrint('[cache] parse failed (disk), falling back: $key');
       }
@@ -425,8 +508,15 @@ class PageDataLoader<T> {
 
     // 3) 网络。到达这里说明：没有缓存、缓存过期、或用户要求强制刷新。
     final String body = await fetch();
-    // 只有成功才写缓存 —— 失败时保留旧的（可能已过期，但比没有强）
-    await PageCache.write(key, body);
-    return PageLoadResult<T>(parse(body), PageDataSource.network, fromNetwork: true);
+    _checkActive();
+    final T data = parse(body);
+    await PageCache.write(
+      key,
+      encodeCache?.call(data) ?? body,
+      expectedGeneration: _generation,
+      isCurrent: isCurrent,
+    );
+    _checkActive();
+    return PageLoadResult<T>(data, PageDataSource.network, fromNetwork: true);
   }
 }

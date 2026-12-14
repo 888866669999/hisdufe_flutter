@@ -8,13 +8,13 @@
 /// 本文件下面那句「11.x 不再接受 encryptedSharedPreferences 参数」也是同一件事。
 ///
 /// ===== 安全边界 =====
-/// - 「记住账号密码」**默认是勾选状态**，因此正常登录就会写入密钥库；
-///   用户主动取消勾选、或退出登录时立即清除（这一点是设计选择：
-///   默认记住能免去每次输验证码前的账号密码输入，而凭据存在系统密钥库里）；
+/// - 只在用户主动勾选「记住账号密码」后写入密钥库；退出时清除。
 /// - 密钥库里的值不落日志、不进错误上报。
 library;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'pref_store.dart';
 
 class Credential {
   Credential(this.account, this.password);
@@ -43,6 +43,9 @@ class CredentialStore {
   static int _generation = 0;
 
   static Future<Credential?> load() async {
+    if (!PrefStore.loadRemember()) {
+      return null;
+    }
     if (_loaded) {
       return _cache;
     }
@@ -66,7 +69,10 @@ class CredentialStore {
         // 期间被清除过，不要写回缓存
         return null;
       }
-      if (account == null || account.isEmpty || password == null || password.isEmpty) {
+      if (account == null ||
+          account.isEmpty ||
+          password == null ||
+          password.isEmpty) {
         _cache = null;
       } else {
         _cache = Credential(account, password);
@@ -75,8 +81,10 @@ class CredentialStore {
       return _cache;
     } catch (_) {
       // 读取失败（例如密钥库被重置）时视为无凭据，而不是抛给界面
-      _cache = null;
-      _loaded = true;
+      if (gen == _generation) {
+        _cache = null;
+        _loaded = true;
+      }
       return null;
     }
   }
@@ -96,8 +104,10 @@ class CredentialStore {
     _cache = null;
     _loaded = true;
     try {
-      await _storage.delete(key: _keyAccount);
-      await _storage.delete(key: _keyPassword);
+      await Future.wait(<Future<void>>[
+        _storage.delete(key: _keyAccount),
+        _storage.delete(key: _keyPassword),
+      ]);
     } catch (_) {
       // 清除失败不应阻塞登出流程
     }

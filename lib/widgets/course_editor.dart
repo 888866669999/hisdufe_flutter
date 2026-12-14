@@ -417,6 +417,9 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
                 if (e.endWeek < e.startWeek) {
                   e.endWeek = e.startWeek;
                 }
+                // 手动改周次 = 改成一段连续区间：服务器给的多段周次
+                // （如 `1-5,7-18`）随之失效，否则旧的分段会盖过新选择。
+                e.weekRanges = <List<int>>[];
               });
             },
           ),
@@ -441,6 +444,8 @@ class _CourseEditorDialogState extends State<CourseEditorDialog> {
                 if (e.endWeek < e.startWeek) {
                   e.startWeek = e.endWeek;
                 }
+                // 同起始周：手动改周次改为一段连续区间。
+                e.weekRanges = <List<int>>[];
               });
             },
           ),

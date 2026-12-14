@@ -64,7 +64,15 @@ class PlanParser {
   }
 
   /// 读引言段落
+  ///
+  /// 真实页面把**小标题与正文放在各自独立的 <P> 里**（toText 会把 </P>
+  /// 转成换行），早先只收「以 一、/二、… 开头且同一行还带正文」的行 ——
+  /// 于是 `一、培养目标` 标题行去掉小标题后是空串、正文行又不以序号开头，
+  /// 两段正文永远收不到，培养方案页的说明卡片恒为空。
+  /// 现在按「当前小标题」状态机收后续行；标题行自身带正文的写法也兼容。
   static void _readIntro(HtmlTable table, PlanDetail detail) {
+    // '' = 还没遇到小标题（或已进入课程表区域）；'intro' = 培养目标；'detail' = 详细说明
+    String section = '';
     for (final HtmlRow row in table.rows) {
       // 课程表的行（含这些表头）不是引言
       final String joined = row.text;
@@ -81,21 +89,35 @@ class PlanParser {
           if (t.isEmpty) {
             continue;
           }
-          if (!_sectionPrefixes.any((String p) => t.startsWith(p))) {
+          if (_sectionPrefixes.any((String p) => t.startsWith(p))) {
+            // 「课程设置总表」是分隔标题，后面是课程表区域，不再收正文
+            if (t.contains('课程设置总表')) {
+              section = '';
+              continue;
+            }
+            if (t.contains('培养目标')) {
+              section = 'intro';
+            } else if (t.contains('详细说明')) {
+              section = 'detail';
+            } else {
+              section = '';
+            }
+            // 标题行可能自带正文（`一、培养目标：正文…`）：去掉小标题后收下
+            final String body = _stripHeading(t);
+            if (body.isNotEmpty) {
+              if (section == 'intro') {
+                detail.introParagraphs.add(body);
+              } else if (section == 'detail') {
+                detail.detailParagraphs.add(body);
+              }
+            }
             continue;
           }
-          // 「课程设置总表」是分隔标题，不是正文
-          if (t.contains('课程设置总表')) {
-            continue;
-          }
-          final String body = _stripHeading(t);
-          if (body.isEmpty) {
-            continue;
-          }
-          if (t.contains('培养目标')) {
-            detail.introParagraphs.add(body);
-          } else {
-            detail.detailParagraphs.add(body);
+          // 非小标题行：属于当前小节
+          if (section == 'intro') {
+            detail.introParagraphs.add(t);
+          } else if (section == 'detail') {
+            detail.detailParagraphs.add(t);
           }
         }
       }
@@ -201,8 +223,9 @@ class PlanParser {
 
     // 第 0 格是「体系」（仅分组首行有值）
     final String system = cells.isNotEmpty ? cells[0].text.trim() : '';
-    // 第 1 格是「选课组」（可选，可能不存在）
-    final String group = cells.length > 1 ? cells[1].text.trim() : '';
+    // 第 1 格是「选课组」——只有 13 列的布局才有这一列；
+    // 12 列行里第 1 格已经是课号（右侧固定 11 列之外只剩「体系」一格）。
+    final String group = cells.length >= 13 ? cells[1].text.trim() : '';
 
     return PlanCourse(
       semester: at(0),

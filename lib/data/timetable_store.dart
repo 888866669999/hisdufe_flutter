@@ -58,21 +58,20 @@ class TimetableStore {
     return out.toList();
   }
 
-  /// 已缓存的学期列表（去掉账号前缀与扩展名）
-  static Future<List<String>> cachedSemesters() async {
+  /// 某个账号的已缓存学期，按学期倒序。
+  static Future<List<String>> cachedSemesters(String account) async {
+    if (account.isEmpty) return <String>[];
     final Directory d = await _dir();
-    final Set<String> out = <String>{};
+    final String prefix = '${_safe(account)}_';
+    final List<String> terms = <String>[];
     await for (final FileSystemEntity e in d.list()) {
       final String name = e.uri.pathSegments.last;
-      if (!name.endsWith('.json')) {
-        continue;
-      }
-      final int i = name.lastIndexOf('_');
-      if (i > 0) {
-        out.add(name.substring(i + 1, name.length - 5));
+      if (name.startsWith(prefix) && name.endsWith('.json')) {
+        final String term = name.substring(prefix.length, name.length - 5);
+        if (term.isNotEmpty && !term.contains('_')) terms.add(term);
       }
     }
-    return out.toList();
+    return terms..sort((String a, String b) => b.compareTo(a));
   }
 
   /// 为某个学期找账号。
@@ -146,7 +145,9 @@ class TimetableStore {
                 }))
             .toList(),
       };
-      await f.writeAsString(jsonEncode(j));
+      final File pending = File('${f.path}.tmp');
+      await pending.writeAsString(jsonEncode(j), flush: true);
+      await pending.rename(f.path);
       return true;
     } catch (_) {
       return false;

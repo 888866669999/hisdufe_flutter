@@ -65,6 +65,20 @@ void main() {
         expect(UrlGuard.isAllowed(u), isFalse, reason: u);
       }
     });
+
+    test('拒绝 IPv4 映射/兼容 IPv6 的非点号写法（十六进制分组与全写）', () {
+      for (final String u in <String>[
+        'http://[::ffff:7f00:1]/', // = ::ffff:127.0.0.1
+        'http://[::ffff:a9fe:a9fe]/', // = ::ffff:169.254.169.254
+        'http://[0:0:0:0:0:ffff:7f00:1]/', // 全写形式
+        'http://[::ffff:c0a8:101]/', // = ::ffff:192.168.1.1
+        'http://[::7f00:1]/', // 已废弃的兼容写法 = ::127.0.0.1
+      ]) {
+        expect(UrlGuard.isAllowed(u), isFalse, reason: u);
+      }
+      // 公网地址的映射写法不应被误杀
+      expect(UrlGuard.isAllowed('http://[::ffff:808:808]/'), isTrue);
+    });
   });
 
   group('私有网段', () {

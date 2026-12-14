@@ -72,6 +72,9 @@ class _ClassroomPageState extends State<ClassroomPage> {
   /// 先发后到的旧结果会覆盖新结果（界面看起来「点了没反应」）。
   int _seq = 0;
 
+  /// 教学楼列表的请求序号：快速切换校区时丢弃旧校区的过期响应
+  int _buildingsSeq = 0;
+
   // 记忆化：输入不变就不重算
   List<FreeRoom>? _memoFree;
   int _memoFreeKey = -1;
@@ -193,9 +196,11 @@ class _ClassroomPageState extends State<ClassroomPage> {
       return;
     }
     final String campusId = _campus.split('|').first;
+    final int mySeq = ++_buildingsSeq;
     try {
       final List<ChoiceItem> list = (await _buildingsLoader(campusId).load()).data;
-      if (!mounted) {
+      // 过期响应（已切到别的校区）直接丢弃，不能覆盖新校区的教学楼列表
+      if (!mounted || mySeq != _buildingsSeq) {
         return;
       }
       setState(() {
@@ -208,7 +213,15 @@ class _ClassroomPageState extends State<ClassroomPage> {
         }
       });
     } catch (_) {
-      // 教学楼列表取不到不阻塞主流程
+      // 教学楼列表取不到不阻塞主流程；但旧校区的选择不能留着 ——
+      // 否则会用「新校区 + 旧教学楼 id」去查询，静默拿到错的结果。
+      if (!mounted || mySeq != _buildingsSeq) {
+        return;
+      }
+      setState(() {
+        _buildings = <ChoiceItem>[];
+        _building = '';
+      });
     }
   }
 
@@ -330,7 +343,12 @@ class _ClassroomPageState extends State<ClassroomPage> {
                   _campus,
                   _campuses,
                   (String v) async {
-                    setState(() => _campus = v);
+                    setState(() {
+                      _campus = v;
+                      // 换校区先清掉上一个校区的教学楼选择
+                      _buildings = <ChoiceItem>[];
+                      _building = '';
+                    });
                     await _loadBuildings();
                     await _search(interactive: true);
                   },
@@ -385,12 +403,15 @@ class _ClassroomPageState extends State<ClassroomPage> {
                   '$_week',
                   List<String>.generate(30, (int i) => '${i + 1}'),
                   (String v) async {
+                    // 周次与星期一样是**客户端筛选**（服务端返回的是全学期
+                    // 全周占用，周次不进缓存 key）：只 setState 重画即可。
+                    // 早先这里调 _search 联网 —— 缓存过期后离线切周次，
+                    // 会把手里完整可用的结果整块换成错误页。
                     setState(() {
                       _week = int.tryParse(v) ?? 1;
                       _memoFree = null;
                       _memoStats = null;
                     });
-                    await _search(interactive: true);
                   },
                   labels: <String, String>{
                     for (int i = 1; i <= 30; i++)
@@ -517,11 +538,21 @@ class _ClassroomPageState extends State<ClassroomPage> {
     // 默认的 appBarInset（那会把它推到筛选卡片中间）。
     const double rest = Gaps.m;
     if (_error.isNotEmpty) {
+      // 初始化（校区/学期选项）阶段失败时，重试必须回到 _bootstrap：
+      // 只调 _search 会因 _semester/_campus 为空在守卫处直接 return，
+      // 重试成了死路，只能离开页面再进。
+      final bool needsBootstrap = _semesters.isEmpty || _campus.isEmpty;
       return AppRefresh(
-        onRefresh: () => _search(force: true),
+        onRefresh: () =>
+            needsBootstrap ? _bootstrap() : _search(force: true),
         topInset: rest,
         child: RefreshableFill(
-          child: ErrorView(message: _error, onRetry: () => _search(interactive: true, force: true)),
+          child: ErrorView(
+            message: _error,
+            onRetry: () => needsBootstrap
+                ? _bootstrap(interactive: true)
+                : _search(interactive: true, force: true),
+          ),
         ),
       );
     }

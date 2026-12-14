@@ -22,22 +22,6 @@
 /// 改用 Map 后天然原子。
 library;
 
-/// 已知的 Cookie 属性名（小写比较）。出现在除第一段以外的位置时跳过。
-const Set<String> _cookieAttrs = <String>{
-  'path',
-  'domain',
-  'expires',
-  'max-age',
-  'secure',
-  'httponly',
-  'samesite',
-  'version',
-  'comment',
-  'commenturl',
-  'port',
-  'discard',
-};
-
 class CookieJar {
   final Map<String, String> _jar = <String, String>{};
 
@@ -56,35 +40,28 @@ class CookieJar {
     if (setCookie.isEmpty) {
       return;
     }
-    final List<String> segs = setCookie.split(';');
-    for (int i = 0; i < segs.length; i++) {
-      final String seg = segs[i].trim();
-      if (seg.isEmpty) {
-        continue;
-      }
-      // 只在非首段跳过属性；首段即使名字形似属性也必须当 cookie
-      // （极少数服务器会把值写成 "path" 这种词）。
-      if (i > 0) {
-        final int eq = seg.indexOf('=');
-        final String name = (eq >= 0 ? seg.substring(0, eq) : seg).trim().toLowerCase();
-        if (_cookieAttrs.contains(name)) {
-          continue;
-        }
-      }
-      final int eq = seg.indexOf('=');
-      if (eq <= 0) {
-        continue;
-      }
-      final String name = seg.substring(0, eq).trim();
-      final String value = seg.substring(eq + 1).trim();
-      if (name.isEmpty) {
-        continue;
-      }
-      if (value.isEmpty) {
-        _jar.remove(name);
-      } else {
-        _jar[name] = value;
-      }
+
+    // Set-Cookie 的第一段才是 cookie-pair，后面的每一段都是属性。
+    // 不能只跳过一组“已知属性名”，因为服务端或中间件可能附带未知扩展
+    // 属性（例如 `Priority=...`），它们也不能被误收成第二个 Cookie。
+    final int semicolon = setCookie.indexOf(';');
+    final String first =
+        (semicolon >= 0 ? setCookie.substring(0, semicolon) : setCookie).trim();
+    final int eq = first.indexOf('=');
+    if (eq <= 0) {
+      return;
+    }
+    final String name = first.substring(0, eq).trim();
+    final String value = first.substring(eq + 1).trim();
+    if (name.isEmpty) {
+      return;
+    }
+    if (value.isEmpty) {
+      // 空值是 RFC 6265 的删除语义。即使服务端同时带了 Expires，
+      // 也应立即移除当前会话里的同名 cookie。
+      _jar.remove(name);
+    } else {
+      _jar[name] = value;
     }
   }
 
@@ -100,7 +77,9 @@ class CookieJar {
     if (_jar.isEmpty) {
       return '';
     }
-    return _jar.entries.map((MapEntry<String, String> e) => '${e.key}=${e.value}').join('; ');
+    return _jar.entries
+        .map((MapEntry<String, String> e) => '${e.key}=${e.value}')
+        .join('; ');
   }
 
   /// 序列化用于持久化（就是 Cookie 头本身）

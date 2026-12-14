@@ -411,9 +411,28 @@ class TodayCourseWidgetProvider : AppWidgetProvider() {
     private fun activeInWeek(c: JSONObject, week: Int): Boolean {
         // 周次未知时一律显示，宁可多显示也不要漏（与两端既有约定一致）
         if (week <= 0) return true
-        val sw = c.optInt("startWeek", 1)
-        val ew = c.optInt("endWeek", 18)
-        if (week < sw || week > ew) return false
+        // 多段周次（`1-5,7-18` 这类调课后写法）：载荷带 ranges 时按各区间判断，
+        // 缺省（老载荷）退回 startWeek..endWeek 的单段判断。
+        val ranges = c.optJSONArray("ranges")
+        val inRange: Boolean
+        if (ranges != null && ranges.length() > 0) {
+            var hit = false
+            for (i in 0 until ranges.length()) {
+                val r = ranges.optJSONArray(i) ?: continue
+                val a = r.optInt(0, 1)
+                val b = r.optInt(1, 18)
+                if (week >= a && week <= b) {
+                    hit = true
+                    break
+                }
+            }
+            inRange = hit
+        } else {
+            val sw = c.optInt("startWeek", 1)
+            val ew = c.optInt("endWeek", 18)
+            inRange = week >= sw && week <= ew
+        }
+        if (!inRange) return false
         val parity = c.optInt("parity", 0)
         if (parity == 1 && week % 2 == 0) return false
         if (parity == 2 && week % 2 == 1) return false

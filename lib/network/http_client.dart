@@ -74,10 +74,7 @@ class HttpClient {
   final CookieJar jar;
 
   /// 建立带公共头的请求
-  Map<String, String> _headers({
-    required String accept,
-    bool form = false,
-  }) {
+  Map<String, String> _headers({required String accept, bool form = false}) {
     final Map<String, String> h = <String, String>{
       'User-Agent': _userAgent,
       'Accept': accept,
@@ -100,8 +97,10 @@ class HttpClient {
   /// 表单编码（与浏览器一致：对每个名值分别 URL 编码）
   String _encodeForm(List<FormField> fields) {
     return fields
-        .map((FormField f) =>
-            '${Uri.encodeQueryComponent(f.name)}=${Uri.encodeQueryComponent(f.value)}')
+        .map(
+          (FormField f) =>
+              '${Uri.encodeQueryComponent(f.name)}=${Uri.encodeQueryComponent(f.value)}',
+        )
         .join('&');
   }
 
@@ -121,6 +120,64 @@ class HttpClient {
       return _wrap(res);
     } on TimeoutException {
       throw AppError(ErrKind.network, '请求超时，请检查网络后重试');
+    } catch (e) {
+      throw _netError(e);
+    }
+  }
+
+  /// GET 文本并手动跟随重定向，每一跳都校验 URL。
+  ///
+  /// 用于登录后的 ticket 跳转等由服务端返回目标地址的场景。普通 [get]
+  /// 交给 `http` 自动跟随重定向，远端给出的目标则必须走这里，避免在
+  /// 重定向链中意外把会话 Cookie 发给其他主机。
+  Future<HttpResponse> getValidated(
+    String url, {
+    Set<String>? allowedHosts,
+    bool exactAllowedHosts = false,
+    String? requiredScheme,
+  }) async {
+    final Set<String> allow = _withOriginHost(allowedHosts);
+    String current = url;
+    try {
+      for (int hop = 0; hop <= _maxRedirects; hop++) {
+        final Uri currentUri = _uri(current);
+        if (requiredScheme != null &&
+            currentUri.scheme.toLowerCase() != requiredScheme.toLowerCase()) {
+          throw BlockedUrlException('重定向协议不允许', current);
+        }
+        if (exactAllowedHosts &&
+            !allow.contains(currentUri.host.toLowerCase())) {
+          throw BlockedUrlException('重定向主机不在允许列表内', current);
+        }
+        UrlGuard.check(current, allowedHosts: allow);
+
+        final http.Request req = http.Request('GET', currentUri);
+        req.headers.addAll(_headers(accept: _acceptHtml));
+        req.followRedirects = false;
+        final http.StreamedResponse streamed = await req.send().timeout(
+          kReadTimeout,
+        );
+        // 超时必须同时包住**正文读取**：`req.send()` 在收到响应头时就完成了，
+        // 只包它的话，服务端发完头后卡住正文会让这里永远挂起。
+        final http.Response res =
+            await http.Response.fromStream(streamed).timeout(kReadTimeout);
+        final HttpResponse wrapped = _wrap(res);
+        if (!wrapped.isRedirect) {
+          return wrapped;
+        }
+        final String location = wrapped.header('location');
+        if (location.isEmpty) {
+          throw AppError(ErrKind.server, '请求失败：服务端返回了无目标的重定向');
+        }
+        current = currentUri.resolve(location).toString();
+      }
+      throw AppError(ErrKind.server, '请求失败：重定向次数过多');
+    } on TimeoutException {
+      throw AppError(ErrKind.network, '请求超时，请检查网络后重试');
+    } on AppError {
+      rethrow;
+    } on BlockedUrlException {
+      rethrow;
     } catch (e) {
       throw _netError(e);
     }
@@ -157,9 +214,12 @@ class HttpClient {
     req.body = _encodeForm(fields);
     req.followRedirects = false;
     try {
-      final http.StreamedResponse streamed =
-          await req.send().timeout(kReadTimeout);
-      final http.Response res = await http.Response.fromStream(streamed);
+      final http.StreamedResponse streamed = await req.send().timeout(
+        kReadTimeout,
+      );
+      // 与 getValidated 同因：正文读取也要有超时（见那里的说明）。
+      final http.Response res =
+          await http.Response.fromStream(streamed).timeout(kReadTimeout);
       return _wrap(res);
     } on TimeoutException {
       throw AppError(ErrKind.network, '请求超时，请检查网络后重试');
@@ -176,9 +236,7 @@ class HttpClient {
       final http.Response res = await http
           .get(_uri(url), headers: _headers(accept: accept))
           .timeout(kReadTimeout);
-      _absorb(res.headers['set-cookie'] != null
-          ? <String>[res.headers['set-cookie']!]
-          : <String>[]);
+      _absorb(res.headersSplitValues['set-cookie'] ?? const <String>[]);
       if (res.statusCode >= 400) {
         throw AppError(
           ErrKind.server,
@@ -221,10 +279,13 @@ class HttpClient {
         final http.Request req = http.Request('GET', _uri(current));
         req.headers.addAll(_headers(accept: accept));
         req.followRedirects = false;
-        final http.StreamedResponse streamed =
-            await req.send().timeout(kReadTimeout);
-        final http.Response res = await http.Response.fromStream(streamed);
-        _absorb(_setCookiesOf(res.headers));
+        final http.StreamedResponse streamed = await req.send().timeout(
+          kReadTimeout,
+        );
+        // 下载（PDF/校历图）同样要包住正文读取的超时，否则可被无限挂起。
+        final http.Response res =
+            await http.Response.fromStream(streamed).timeout(kReadTimeout);
+        _absorb(res.headersSplitValues['set-cookie'] ?? const <String>[]);
 
         if (res.statusCode >= 300 && res.statusCode < 400) {
           final String loc = res.headers['location'] ?? '';
@@ -236,8 +297,11 @@ class HttpClient {
           continue;
         }
         if (res.statusCode >= 400) {
-          throw AppError(ErrKind.server, '下载失败，请稍后重试',
-              'http=${res.statusCode}');
+          throw AppError(
+            ErrKind.server,
+            '下载失败，请稍后重试',
+            'http=${res.statusCode}',
+          );
         }
         return res.bodyBytes;
       }
@@ -245,6 +309,9 @@ class HttpClient {
     } on TimeoutException {
       throw AppError(ErrKind.network, '请求超时，请检查网络后重试');
     } on AppError {
+      rethrow;
+    } on BlockedUrlException {
+      // 与 getValidated 一致：安全拦截不能被包成「网络故障」
       rethrow;
     } catch (e) {
       throw _netError(e);
@@ -266,25 +333,12 @@ class HttpClient {
     return out;
   }
 
-  List<String> _setCookiesOf(Map<String, String> headers) {
-    final List<String> out = <String>[];
-    headers.forEach((String k, String v) {
-      if (k.toLowerCase() == 'set-cookie') {
-        out.add(v);
-      }
-    });
-    return out;
-  }
-
   HttpResponse _wrap(http.Response res) {
-    // http 包把多个 Set-Cookie 合并成逗号分隔的单值，这里拆开发给 CookieJar；
-    // CookieJar 自己会按 `;` 逐段处理，因此合并串同样能正确解析。
-    final List<String> cookies = <String>[];
-    res.headers.forEach((String k, String v) {
-      if (k.toLowerCase() == 'set-cookie') {
-        cookies.add(v);
-      }
-    });
+    // `http` 会把同名响应头合并进 headers，但 1.6.0 提供的
+    // headersSplitValues 能按 Set-Cookie 的语法安全拆开，包含 Expires
+    // 中的逗号也不会误拆。
+    final List<String> cookies =
+        res.headersSplitValues['set-cookie'] ?? const <String>[];
     _absorb(cookies);
 
     // 中文页面多为 GBK/UTF-8 混用；该校页面实测是 UTF-8。

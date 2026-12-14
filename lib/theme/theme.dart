@@ -8,29 +8,29 @@ import 'package:flutter/material.dart';
 
 class AppColors {
   // 浅色
-  static const Color brand = Color(0xFF2957C9);
-  static const Color brandSoft = Color(0xFFE8EEFC);
-  static const Color onBrand = Color(0xFFFFFFFF);
+  static const Color brand = Color(0xFFC0432C);
+  static const Color brandSoft = Color(0xFFF6E4DC);
+  static const Color onBrand = Color(0xFFFFF9F0);
   /// 页面底色。
   ///
   /// 与 `schedBg` 取同一个淡紫色：原先这里是中性灰 #F4F5F7，而
   /// `GlassScaffold` 给整页铺的是 `schedBg`（#E9EAF6，淡紫）——
   /// 于是登录页/弹窗（走 `scaffoldBackgroundColor`）与主界面底色不同，
   /// 切换页面时能看出色差。统一成淡紫后整机只有一个基调。
-  static const Color bg = Color(0xFFE9EAF6);
-  static const Color surface = Color(0xFFFFFFFF);
+  static const Color bg = Color(0xFFF4EFE4);
+  static const Color surface = Color(0xFFFBF8F1);
   /// 中性填充（进度条底、药丸底、描边、分隔）。
   ///
   /// 取淡紫灰而不是中性灰：它大量出现在卡片（#F2F3FA）与底色（#E9EAF6）
   /// 之上，若本身是灰的，会在紫色调里显出一块「脏」。
-  static const Color surfaceVariant = Color(0xFFE9EBF6);
-  static const Color textPrimary = Color(0xFF14161B);
-  static const Color textSecondary = Color(0xFF5A6070);
-  static const Color textTertiary = Color(0xFF8A909C);
-  static const Color divider = Color(0xFFDFE2F0);
-  static const Color danger = Color(0xFFD92D20);
-  static const Color success = Color(0xFF12805C);
-  static const Color warning = Color(0xFFB54708);
+  static const Color surfaceVariant = Color(0xFFEDE5D6);
+  static const Color textPrimary = Color(0xFF211D17);
+  static const Color textSecondary = Color(0xFF6E6455);
+  static const Color textTertiary = Color(0xFF8A7F6C);
+  static const Color divider = Color(0xFFE0D6C3);
+  static const Color danger = Color(0xFFB5372A);
+  static const Color success = Color(0xFF2F6B61);
+  static const Color warning = Color(0xFF9A6B1E);
 
   /// 课表页统一背景色（**整页一个色号**）。
   ///
@@ -38,26 +38,26 @@ class AppColors {
   /// 页面出现三层不同底色（筛选栏白、表格渐变、底部栏白），看着不统一。
   /// 现在整页只用这一个色号 —— 筛选栏、表格、备注、底部栏全部同色，
   /// 分隔只靠留白与卡片本身的颜色，不再靠底色差异。
-  static const Color schedBg = Color(0xFFE9EAF6);
+  static const Color schedBg = Color(0xFFF4EFE4);
 
   /// 深色
-  static const Color dbrand = Color(0xFF7BA2FF);
-  static const Color dbrandSoft = Color(0xFF1D2637);
+  static const Color dbrand = Color(0xFFE0674B);
+  static const Color dbrandSoft = Color(0xFF3B241C);
   /// 深色页面底。同样与 `dschedBg` 统一（带一点紫调，避免纯灰黑）。
-  static const Color dbg = Color(0xFF14161F);
-  static const Color dsurface = Color(0xFF171A21);
-  static const Color dsurfaceVariant = Color(0xFF232736);
-  static const Color dtextPrimary = Color(0xFFE7E9ED);
-  static const Color dtextSecondary = Color(0xFFA2A9B6);
-  static const Color dtextTertiary = Color(0xFF79808D);
-  static const Color ddivider = Color(0xFF2A2E3E);
-  static const Color ddanger = Color(0xFFF97066);
-  static const Color dsuccess = Color(0xFF4ED4A6);
-  static const Color dwarning = Color(0xFFF5B45C);
+  static const Color dbg = Color(0xFF14120E);
+  static const Color dsurface = Color(0xFF1C1914);
+  static const Color dsurfaceVariant = Color(0xFF2A251C);
+  static const Color dtextPrimary = Color(0xFFEFE7D6);
+  static const Color dtextSecondary = Color(0xFFB6AB95);
+  static const Color dtextTertiary = Color(0xFF90866F);
+  static const Color ddivider = Color(0xFF2B261D);
+  static const Color ddanger = Color(0xFFE0674B);
+  static const Color dsuccess = Color(0xFF4E9C86);
+  static const Color dwarning = Color(0xFFC49A46);
 
   /// 课表页统一背景色（深色）：与浅色同样的「整页一个色号」策略。
   /// 与 [dbg] 取同一值，理由见 [bg] 的说明。
-  static const Color dschedBg = Color(0xFF14161F);
+  static const Color dschedBg = Color(0xFF14120E);
 
   // ===== M3 层次色（浅色）=====
   //
@@ -72,17 +72,17 @@ class AppColors {
   // 于是卡片仍能从底色上「浮」起来，但整页是同一个紫色调，不再发灰。
   //
   // 深浅色关系：色相不变，明度按 M3 规则递增。
-  static const Color surfaceContainer = Color(0xFFF2F3FA);
-  static const Color surfaceContainerHigh = Color(0xFFF7F8FC);
-  static const Color surfaceContainerHighest = Color(0xFFFCFCFF);
+  static const Color surfaceContainer = Color(0xFFF7F2E7);
+  static const Color surfaceContainerHigh = Color(0xFFFBF8F1);
+  static const Color surfaceContainerHighest = Color(0xFFFFFCF6);
 
   // ===== M3 层次色（深色）=====
   // 深色下方向相反：卡片 `dsurface` 是 #171A21，页面底 `dbg` 是 #0F1115，
   // 因此容器色要比卡片**亮**一档才看得见边界。
   // 同样保持底色那支紫调（把蓝通道抬高、红通道压低）。
-  static const Color dsurfaceContainer = Color(0xFF1E2130);
-  static const Color dsurfaceContainerHigh = Color(0xFF242838);
-  static const Color dsurfaceContainerHighest = Color(0xFF2A2F42);
+  static const Color dsurfaceContainer = Color(0xFF1C1914);
+  static const Color dsurfaceContainerHigh = Color(0xFF231F18);
+  static const Color dsurfaceContainerHighest = Color(0xFF2B261D);
 }
 
 /// 间距与圆角
@@ -92,7 +92,7 @@ class Gaps {
   static const double l = 20;
   static const double page = 16;
 
-  static const double radius = 14;
+  static const double radius = 12;
   static const double radiusSm = 10;
 
   /// 药丸形圆角：取一个「足够大」的值即可 —— Flutter 会把超出半高的
@@ -128,25 +128,38 @@ class Gaps {
 ///   - 深浅色模式**共用同一组值**：实心块本身就是「有颜色的面」，
 ///     在深色背景上同样是可读的亮色块，不必另配一套（另配反而容易漏项）。
 class CoursePalette {
-  /// [底色, 字色]。字色固定白色，仅保留数组结构以兼容既有调用方。
+  /// [纸签底, 墨字, 左墨条]。同一门课在浅色 / 夜间各取一套同色相的颜料。
   static const List<List<Color>> pairs = <List<Color>>[
-    <Color>[Color(0xFFC9556F), Color(0xFFFFFFFF)], // 玫瑰
-    <Color>[Color(0xFF4A7BD4), Color(0xFFFFFFFF)], // 蓝
-    <Color>[Color(0xFF2E9AA0), Color(0xFFFFFFFF)], // 青
-    <Color>[Color(0xFFB8833C), Color(0xFFFFFFFF)], // 琥珀
-    <Color>[Color(0xFF7A66D4), Color(0xFFFFFFFF)], // 紫
-    <Color>[Color(0xFF3E9068), Color(0xFFFFFFFF)], // 绿
-    <Color>[Color(0xFFB0568C), Color(0xFFFFFFFF)], // 品红
-    <Color>[Color(0xFF5C7CB8), Color(0xFFFFFFFF)], // 蓝灰
+    <Color>[Color(0xFFE4EAF2), Color(0xFF2A4363), Color(0xFF3C5D88)], // 靛青
+    <Color>[Color(0xFFF4E2DA), Color(0xFF873724), Color(0xFFB54A2E)], // 枣红
+    <Color>[Color(0xFFF2E7D0), Color(0xFF6C511B), Color(0xFFA47A2B)], // 赭石
+    <Color>[Color(0xFFDEEAE2), Color(0xFF1F554B), Color(0xFF2F6F61)], // 松绿
+    <Color>[Color(0xFFECE0E8), Color(0xFF5C3450), Color(0xFF844C70)], // 紫檀
+    <Color>[Color(0xFFE0E5EC), Color(0xFF293A4E), Color(0xFF435A75)], // 墨蓝
+    <Color>[Color(0xFFEFE4D5), Color(0xFF6A4829), Color(0xFF93703F)], // 茶褐
+    <Color>[Color(0xFFE7EDDD), Color(0xFF46602F), Color(0xFF66833F)], // 竹青
   ];
 
-  /// 按课程名散列出稳定的配色
-  static List<Color> of(String seed) {
+  /// 夜间墨色：暗底纸签 + 粉笔字 + 提亮的墨条。
+  static const List<List<Color>> darkPairs = <List<Color>>[
+    <Color>[Color(0xFF1C2530), Color(0xFFA9C3E4), Color(0xFF5E86BA)], // 靛青
+    <Color>[Color(0xFF2A1C17), Color(0xFFEBB49E), Color(0xFFC96A4B)], // 枣红
+    <Color>[Color(0xFF282216), Color(0xFFE3C98A), Color(0xFFC49A46)], // 赭石
+    <Color>[Color(0xFF16241F), Color(0xFFA3D2C3), Color(0xFF4E9C86)], // 松绿
+    <Color>[Color(0xFF251B23), Color(0xFFDDB7CF), Color(0xFFA96F94)], // 紫檀
+    <Color>[Color(0xFF1B222B), Color(0xFFB4C4D6), Color(0xFF6A87A6)], // 墨蓝
+    <Color>[Color(0xFF251E16), Color(0xFFD9BB96), Color(0xFFB08A55)], // 茶褐
+    <Color>[Color(0xFF1E2418), Color(0xFFBED49B), Color(0xFF87A85A)], // 竹青
+  ];
+
+  /// 按课程名散列出稳定的配色：返回 `[纸签底, 墨字, 左墨条]`。
+  static List<Color> of(String seed, {bool dark = false}) {
     int h = 0;
     for (int i = 0; i < seed.length; i++) {
       h = (h * 31 + seed.codeUnitAt(i)) % 100000;
     }
-    return pairs[h % pairs.length];
+    final List<List<Color>> list = dark ? darkPairs : pairs;
+    return list[h % list.length];
   }
 }
 
@@ -231,19 +244,19 @@ ThemeData buildTheme(Brightness brightness) {
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         minimumSize: const Size(0, 46),
-        shape: const StadiumBorder(),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Gaps.radiusSm))),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(0, 46),
-        shape: const StadiumBorder(),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Gaps.radiusSm))),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         minimumSize: const Size(0, 44),
-        shape: const StadiumBorder(),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Gaps.radiusSm))),
       ),
     ),
     // 下拉框也跟随药丸风格，避免同一页里方圆混用
@@ -269,7 +282,7 @@ ThemeData buildTheme(Brightness brightness) {
     // 另外把 `side` 显式设为透明无宽：否则未选中的 Chip 会带一圈描边，
     // 与已选中的实心 Chip 放在一起显得脏。
     chipTheme: ChipThemeData(
-      shape: const StadiumBorder(side: BorderSide.none),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(Gaps.radiusSm))),
       side: BorderSide.none,
       backgroundColor: dark ? AppColors.dsurfaceVariant : AppColors.surfaceVariant,
       selectedColor: dark ? AppColors.dbrandSoft : AppColors.brandSoft,
@@ -289,7 +302,7 @@ ThemeData buildTheme(Brightness brightness) {
 
 /// 无边框的药丸形输入框描边（各状态复用同一形状）
 const OutlineInputBorder _pillBorder = OutlineInputBorder(
-  borderRadius: BorderRadius.all(Radius.circular(Gaps.pill)),
+  borderRadius: BorderRadius.all(Radius.circular(Gaps.radiusSm)),
   borderSide: BorderSide.none,
 );
 

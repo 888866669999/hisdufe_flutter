@@ -252,7 +252,10 @@ class GroupBox extends StatelessWidget {
       context,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(Gaps.radius),
-        child: Column(children: children),
+        child: Material(
+          type: MaterialType.transparency,
+          child: Column(children: children),
+        ),
       ),
     );
   }

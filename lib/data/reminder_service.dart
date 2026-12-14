@@ -1,12 +1,4 @@
-/// 上课提醒服务（本地通知）
-///
-/// 鸿蒙版有「系统代理提醒 + 应用内定时器」双通道，因为鸿蒙对第三方应用
-/// 管控了代理提醒配额。**Android 不需要这么绕**：
-/// `flutter_local_notifications` 的 `zonedSchedule` 由系统 AlarmManager
-/// 托管，应用退出后照样触发，因此这里只保留一条通道，实现更简单也更可靠。
-///
-/// 这样做还有一个好处：不再需要「应用保活」来维持提醒，
-/// 也就不必为了提醒而长期占用后台资源。
+/// 本地课程通知由 Android 排期，不运行常驻服务。
 library;
 
 import 'package:flutter/foundation.dart';
@@ -20,236 +12,298 @@ import '../model/reminder_plan.dart';
 import 'pref_store.dart';
 import 'section_time_store.dart';
 
+class ReminderOverview {
+  const ReminderOverview({
+    required this.count,
+    this.planned = const <ReminderItem>[],
+    this.incomplete = false,
+  });
+
+  final int count;
+  final List<ReminderItem> planned;
+  final bool incomplete;
+}
+
+class ReminderItem {
+  const ReminderItem({
+    required this.time,
+    required this.course,
+    required this.details,
+  });
+
+  final DateTime time;
+  final String course;
+  final String details;
+}
+
 class ReminderService {
   static final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
+  static AndroidFlutterLocalNotificationsPlugin? get _android => _plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >();
+  static Future<void>? _initializing;
+  static Future<void> _operations = Future<void>.value();
+  static int _revision = 0;
+  static bool _incomplete = false;
+  static late tz.Location _campusTime;
+  static final ValueNotifier<int> _changes = ValueNotifier<int>(0);
+  static Listenable get changes => _changes;
 
-  static bool _inited = false;
-
-  /// 通知 id 计数器。
-  ///
-  /// 必须保证唯一：重复 id 会让新通知**覆盖**旧通知，
-  /// 表现为「明明排了 5 条却只收到 1 条」。
-  static int _nextId = 0;
-
-  /// 提醒 id 的起始值。
-  ///
-  /// 划分一段固定区间是为了能**识别**「哪些待发通知是自己排的」——
-  /// 读回真实条数时（见 [pendingCount]）不该把别的通知算进来。
   static const int _idBase = 20000;
-
-  /// id 区间长度。一学期最多几十条，留足余量即可。
   static const int _idSpan = 10000;
-
-  /// 已排定通知的 id（用于取消）
-  static final List<int> _scheduled = <int>[];
-
+  static const int _legacyTestId = _idBase + 999999;
+  static int _nextId = 0;
   static const String _channelId = 'class_reminder';
-  static const String _channelName = '上课提醒';
-  static const String _channelDesc = '按课表在课前提醒';
-
-  static Future<void> init() async {
-    if (_inited) {
-      return;
-    }
-    tzdata.initializeTimeZones();
-    // 用设备本地时区，避免跨时区时提醒时间漂移
-    tz.setLocalLocation(tz.getLocation(DateTime.now().timeZoneName.isNotEmpty
-        ? 'Asia/Shanghai'
-        : 'Asia/Shanghai'));
-
-    const AndroidInitializationSettings android =
-        AndroidInitializationSettings('@mipmap/ic_launcher');
-    const InitializationSettings settings =
-        InitializationSettings(android: android);
-    await _plugin.initialize(settings);
-    _inited = true;
-  }
-
-  /// 请求通知权限（Android 13+ 需要）
-  static Future<bool> ensurePermission() async {
-    await init();
-    final AndroidFlutterLocalNotificationsPlugin? android =
-        _plugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    if (android == null) {
-      return false;
-    }
-    final bool? granted = await android.requestNotificationsPermission();
-    return granted ?? false;
-  }
-
-  static Future<bool> notificationEnabled() async {
-    await init();
-    final AndroidFlutterLocalNotificationsPlugin? android =
-        _plugin.resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
-    if (android == null) {
-      return false;
-    }
-    final bool? enabled = await android.areNotificationsEnabled();
-    return enabled ?? false;
-  }
-
-  /// 按当前课表重排全部提醒。
-  ///
-  /// 每次调用都先清空再重建，因此课表改动后不会残留旧提醒。
-  static Future<int> reschedule(Timetable? tt, String startMonday) async {
-    await init();
-    await cancelAll();
-    // 计数器归零：id 要落在 [_idBase, _idBase + _idSpan) 内（见下面的分配），
-    // 不归零的话反复重排会让它一路涨到区间之外，
-    // 那些通知就再也认不出来（表现为设置页读回 0 条）。
-    // 此刻旧提醒已被 cancelAll 清光，从头分配不会撞号。
-    _nextId = 0;
-    if (tt == null || startMonday.isEmpty) {
-      return 0;
-    }
-    await SectionTimeStore.load();
-    final List<SectionStart> sections = SectionTimeStore.all()
-        .map((SectionTime s) =>
-            SectionStart(s.label, s.start, ReminderPlan.toMinutes(s.start)))
-        .toList();
-    final int advance = PrefStore.loadReminderAdvance();
-    final List<PendingNotice> list = ReminderPlan.buildUpcoming(
-      tt,
-      startMonday,
-      advance,
-      kMaxWeeks,
-      sections,
-      DateTime.now(),
-    );
-
-    const AndroidNotificationDetails android = AndroidNotificationDetails(
+  static const String _titlePrefix = '即将上课：';
+  static const AndroidNotificationChannel _channel = AndroidNotificationChannel(
+    _channelId,
+    '上课提醒',
+    description: '按课表在课前提醒',
+    importance: Importance.high,
+  );
+  static const NotificationDetails _details = NotificationDetails(
+    android: AndroidNotificationDetails(
       _channelId,
-      _channelName,
-      channelDescription: _channelDesc,
+      '上课提醒',
+      channelDescription: '按课表在课前提醒',
       importance: Importance.high,
       priority: Priority.high,
-    );
-    const NotificationDetails details = NotificationDetails(android: android);
+    ),
+  );
 
-    int count = 0;
-    for (final PendingNotice p in list) {
-      // id 一律落在 [_idBase, _idBase + _idSpan) 内，见 [_allocId]
-      final int id = _allocId();
+  static Future<T> _serial<T>(Future<T> Function() operation) {
+    final Future<T> result = _operations.then((_) => operation());
+    _operations = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  static Future<void> init() =>
+      _initializing ??= _init().catchError((Object error) {
+        _initializing = null;
+        throw error;
+      });
+
+  static Future<void> _init() async {
+    tzdata.initializeTimeZones();
+    _campusTime = tz.getLocation('Asia/Shanghai');
+    const settings = InitializationSettings(
+      android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+    );
+    await _plugin.initialize(settings);
+    await _android?.createNotificationChannel(_channel);
+  }
+
+  static Future<bool> ensurePermission() async {
+    await init();
+    await _android?.requestNotificationsPermission();
+    return notificationEnabled();
+  }
+
+  /// 同时检查应用通知和上课提醒通知类别是否可用。
+  static Future<bool> notificationEnabled() async {
+    await init();
+    final AndroidFlutterLocalNotificationsPlugin? android = _android;
+    if (android == null || await android.areNotificationsEnabled() != true) {
+      return false;
+    }
+    final channels = await android.getNotificationChannels();
+    return channels?.any(
+          (channel) =>
+              channel.id == _channelId && channel.importance == Importance.none,
+        ) !=
+        true;
+  }
+
+  /// 只有用户操作开关才修改偏好。校历、课表和前台恢复只同步排期。
+  static Future<void> reschedule(Timetable? timetable, String startMonday) {
+    final int revision = ++_revision;
+    return _serial(() async {
+      if (revision != _revision) return;
+      try {
+        await _reschedule(timetable, startMonday, revision);
+      } catch (_) {
+        if (revision == _revision) _incomplete = true;
+        rethrow;
+      } finally {
+        if (revision == _revision) _changes.value++;
+      }
+    });
+  }
+
+  static String _payload(PendingNotice notice) =>
+      'v2|${notice.at}|${notice.key}';
+
+  static DateTime? _timeOf(String? payload) {
+    if (payload == null || !payload.startsWith('v2|')) return null;
+    final int end = payload.indexOf('|', 3);
+    if (end < 0) return null;
+    final int? at = int.tryParse(payload.substring(3, end));
+    if (at == null || at <= 0 || at > 8640000000000000) return null;
+    return tz.TZDateTime.fromMillisecondsSinceEpoch(_campusTime, at);
+  }
+
+  static Future<void> _reschedule(
+    Timetable? timetable,
+    String startMonday,
+    int revision,
+  ) async {
+    await init();
+    _incomplete = false;
+    final existing = await _plugin.pendingNotificationRequests();
+    if (revision != _revision) return;
+    if (!PrefStore.loadReminderOn()) {
+      await _cancelOwned(existing);
+      return;
+    }
+    final bool canNotify = await notificationEnabled();
+    if (revision != _revision) return;
+    final List<PendingNotice> desired;
+    if (canNotify && timetable != null && startMonday.isNotEmpty) {
+      await SectionTimeStore.load();
+      desired = ReminderPlan.buildUpcoming(
+        timetable,
+        startMonday,
+        PrefStore.loadReminderAdvance(),
+        kMaxWeeks,
+        SectionTimeStore.all()
+            .map(
+              (SectionTime time) =>
+                  SectionStart(time.label, time.start, time.startMinutes()),
+            )
+            .toList(),
+        tz.TZDateTime.now(_campusTime),
+        classTime: (int y, int m, int d, int h, int min) =>
+            tz.TZDateTime(_campusTime, y, m, d, h, min),
+      );
+    } else {
+      desired = <PendingNotice>[];
+    }
+    final byPayload = <String, PendingNotice>{
+      for (final PendingNotice notice in desired) _payload(notice): notice,
+    };
+    final reserved = <int>{};
+    // 保留不变的待发通知。回到前台不需要取消、重建整学期闹钟。
+    for (final PendingNotificationRequest request in existing) {
+      if (revision != _revision) return;
+      if (!_isCourseReminder(request.id)) continue;
+      final PendingNotice? wanted = byPayload[request.payload];
+      if (_isOurs(request.id) &&
+          wanted != null &&
+          request.title == '$_titlePrefix${wanted.title}' &&
+          request.body == wanted.content) {
+        byPayload.remove(request.payload);
+        reserved.add(request.id);
+      } else {
+        await _plugin.cancel(request.id);
+      }
+    }
+    _nextId = 0;
+    for (final PendingNotice notice in byPayload.values) {
+      if (revision != _revision || !PrefStore.loadReminderOn()) return;
+      if (notice.at <= DateTime.now().millisecondsSinceEpoch) continue;
+      if (reserved.length == _idSpan) {
+        _incomplete = true;
+        break;
+      }
+      int id = _allocId();
+      while (!reserved.add(id)) {
+        id = _allocId();
+      }
       try {
         await _plugin.zonedSchedule(
           id,
-          '即将上课：${p.title}',
-          p.content,
-          tz.TZDateTime.fromMillisecondsSinceEpoch(tz.local, p.at),
-          details,
-          // 两个 required 参数都不能省：缺 uiLocalNotificationDateInterpretation
-          // 会在 18.x 上直接编译不过。
+          '$_titlePrefix${notice.title}',
+          notice.content,
+          tz.TZDateTime.fromMillisecondsSinceEpoch(_campusTime, notice.at),
+          _details,
           uiLocalNotificationDateInterpretation:
               UILocalNotificationDateInterpretation.absoluteTime,
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-          // 显式给 payload，否则部分 ROM 会丢弃排定项
-          payload: p.key,
+          payload: _payload(notice),
         );
-        _scheduled.add(id);
-        count++;
-      } catch (e) {
-        debugPrint('[reminder] schedule failed: $e');
+      } on Exception {
+        // 部分机型有闹钟配额；保留已成功项，并在设置里提示。
+        _incomplete = true;
+        break;
       }
     }
-    await PrefStore.saveReminderOn(true);
-    return count;
   }
 
-  /// 取消所有已排提醒
-  static Future<void> cancelAll() async {
-    await init();
-    for (final int id in _scheduled) {
-      try {
-        await _plugin.cancel(id);
-      } catch (_) {
-        // 单个取消失败不应影响其余
+  static Future<void> cancelCourseReminders() {
+    _revision++;
+    return _serial(() async {
+      await init();
+      final existing = await _plugin.pendingNotificationRequests();
+      await _cancelOwned(existing);
+      final active = await _plugin.getActiveNotifications();
+      for (final ActiveNotification notice in active) {
+        final int? id = notice.id;
+        if (id != null && _isCourseReminder(id)) {
+          await _plugin.cancel(id);
+        }
+      }
+      _incomplete = false;
+      _changes.value++;
+    });
+  }
+
+  static Future<void> _cancelOwned(
+    List<PendingNotificationRequest> existing,
+  ) async {
+    for (final PendingNotificationRequest request in existing) {
+      if (_isCourseReminder(request.id)) {
+        await _plugin.cancel(request.id);
       }
     }
-    _scheduled.clear();
-    try {
-      await _plugin.cancelAll();
-    } catch (_) {
-      // 忽略
-    }
   }
 
-  /// 系统里当前**真正**还挂着的提醒条数。
-  ///
-  /// ===== 为什么必须问系统，而不是用内存里的 `_scheduled.length` =====
-  /// `_scheduled` 只在本进程排过提醒时才有值。用户退出设置页（甚至重启应用）
-  /// 再进来时它是空的 —— 于是设置页显示「已排定 0 条」，
-  /// 而实际上系统里还挂着十几条提醒。用户会以为提醒没生效，
-  /// 反复开关「上课提醒」去重排（这反而让问题更明显）。
-  ///
-  /// 界面要反映的是**真实状态**，因此这里直接向插件查询待发通知，
-  /// 并与我们的 id 区间取交集 —— 只统计自己排的那些
-  /// （测试通知、以及其它功能排的通知不该计进来）。
-  static Future<int> pendingCount() async {
+  /// 从通知插件的待发登记中读取，不把进程内预测当成已排通知。
+  static Future<ReminderOverview> overview() => _serial(() async {
     await init();
-    try {
-      final List<PendingNotificationRequest> all =
-          await _plugin.pendingNotificationRequests();
-      return all.where((PendingNotificationRequest r) => _isOurs(r.id)).length;
-    } catch (_) {
-      // 查询失败时退回内存计数：至少比「永远 0」准确
-      return _scheduled.length;
+    final all = await _plugin.pendingNotificationRequests();
+    int count = 0;
+    final List<ReminderItem> planned = <ReminderItem>[];
+    final DateTime now = DateTime.now();
+    for (final PendingNotificationRequest request in all) {
+      if (!_isOurs(request.id)) continue;
+      final DateTime? time = _timeOf(request.payload);
+      if (time != null && !time.isAfter(now)) continue;
+      count++;
+      final String name = request.title ?? '';
+      final String course = name.startsWith(_titlePrefix)
+          ? name.substring(_titlePrefix.length)
+          : name;
+      if (time != null) {
+        planned.add(
+          ReminderItem(time: time, course: course, details: request.body ?? ''),
+        );
+      }
     }
-  }
+    planned.sort((ReminderItem a, ReminderItem b) => a.time.compareTo(b.time));
+    return ReminderOverview(
+      count: count,
+      planned: List<ReminderItem>.unmodifiable(planned),
+      incomplete: _incomplete,
+    );
+  });
 
-  /// 该通知 id 是否属于本服务排定的提醒。
-  ///
-  /// id 的分配规则见 [nextIdForTest]：从 [_idBase] 起连续递增。
-  /// 测试通知也走同一区间（它同样是一次「上课提醒」），因此一并计入。
+  static bool _isCourseReminder(int id) => _isOurs(id) || id == _legacyTestId;
   static bool _isOurs(int id) => id >= _idBase && id < _idBase + _idSpan;
-
-  /// 分配下一个通知 id，并把计数器推进一位。
-  ///
-  /// 抽成这个形状是为了**可测**：id 与「能否被识别为自己排的通知」
-  /// 之间的契约（见 [pendingCount]）曾经被破坏过 —— 早先的回绕用的是
-  /// `% 1000000`，算出的 id 远超区间上界，于是读回条数时全部落选，
-  /// 设置页永远显示「已排定 0 条」。
   static int _allocId() => _idBase + (_nextId++ % _idSpan);
 
-  /// 仅测试用：暴露 id 分配与识别，用于锁住上面那条契约
   @visibleForTesting
   static int nextIdForTest() => _allocId();
-
-  /// 仅测试用：重置计数器与待排列表
   @visibleForTesting
   static void resetForTest() {
+    _initializing = null;
+    _operations = Future<void>.value();
+    _revision++;
+    _incomplete = false;
     _nextId = 0;
-    _scheduled.clear();
   }
 
-  /// 仅测试用：判断某个 id 是否算「本服务排的」
   @visibleForTesting
   static bool isOursForTest(int id) => _isOurs(id);
-
-  /// 发一条测试通知（30 秒后），用于端到端确认提醒链路可用。
-  static Future<void> scheduleTest() async {
-    await init();
-    const AndroidNotificationDetails android = AndroidNotificationDetails(
-      _channelId,
-      _channelName,
-      channelDescription: _channelDesc,
-      importance: Importance.high,
-      priority: Priority.high,
-    );
-    const NotificationDetails details = NotificationDetails(android: android);
-    final int id = _idBase + 999999;
-    await _plugin.zonedSchedule(
-      id,
-      '测试课程',
-      '这是一条测试提醒，看到即表示上课提醒可用',
-      tz.TZDateTime.now(tz.local).add(const Duration(seconds: 30)),
-      details,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      payload: 'test',
-    );
-  }
 }

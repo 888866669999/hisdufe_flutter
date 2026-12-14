@@ -187,6 +187,26 @@ class SemesterCalendarService {
         ttl: kTtlSemesterCalendar,
       );
 
+  /// 构造「服务端认定的当前学期」的加载器。
+  ///
+  /// **不传学期参数**，服务端才会返回它当前选中的那个学期；
+  /// 带着旧学期代码去请求只会拿回同一份旧周历。缓存 key 用固定的
+  /// `current` 变体，与按学期分 key 的缓存互不干扰。
+  static PageDataLoader<SemesterInfo> _loaderForCurrent() =>
+      PageDataLoader<SemesterInfo>(
+        key: PageCache.keyOf(AppState.instance.account, kCacheSemesterCalendar,
+            <String>['current']),
+        fetch: AppState.instance.api.getWeekCalendarHtml,
+        parse: (String html) {
+          final String shown = WeekCalendarParser.parseSelectedSemester(html);
+          return SemesterInfo(
+            code: shown,
+            weeks: WeekCalendarParser.parseWeekDates(html),
+          );
+        },
+        ttl: kTtlSemesterCalendar,
+      );
+
   /// 用户主动刷新：完整重取一次周历。
   ///
   /// 与 [load] 的区别是**语义**而不是实现：`load` 是「进入页面时取到数据」，
@@ -232,22 +252,30 @@ class SemesterCalendarService {
     // 标记**先写**：一次拉取可能耗时数秒，期间用户切页会再次触发本方法，
     // 不先占位就会并发打出多个请求
     await PrefStore.saveSemesterAutoFetchDay(_todayText(t));
-    debugPrint('[calendar] out of range, auto fetching: $semester');
+    debugPrint('[calendar] out of range, querying current semester');
 
-    final SemesterInfo? refreshed = await refresh(semester);
-    if (refreshed == null) {
+    // ===== 必须问「服务端现在的当前学期是哪个」，而不是刷新旧学期 =====
+    // 早先这里写的是 refresh(semester)：带着旧学期代码请求，服务端按代码
+    // 返回同一份旧周历 —— 永远发现不了新学期，还把当天唯一一次机会耗掉。
+    // 不传学期参数时服务端才返回它认定的当前学期（含 selected 与周次表）。
+    try {
+      final SemesterInfo got =
+          (await _loaderForCurrent().load(force: true)).data;
+      if (!got.isValid) {
+        return null;
+      }
+      // 服务端仍把旧学期当当前学期（新学期还没开或还没录入）→ 不算成功
+      if (got.code == cur.code) {
+        return null;
+      }
+      _mem = got;
+      // 真正的换学期：开学日期与提醒学期成对切到新学期（[force]）。
+      await _applyToAppState(got, force: true);
+      return got;
+    } catch (e) {
+      debugPrint('[calendar] auto fetch current semester failed: $e');
       return null;
     }
-    // ===== 必须确认「真的拿到新数据」，而不是又拿回那份旧的 =====
-    // refresh() 失败时会**回退到缓存**（保住离线数据，见 _fallbackFromCache），
-    // 于是它可能返回一份非空、但与刚读到的完全相同的数据。
-    // 若直接把它当成功上报，界面会弹「已获取到新学期的教学周历」——
-    // 而实际上什么都没变，属于**报告了不存在的成功**。
-    // 判据用「周历内容是否不同」：新学期的第 1 周周一必然不是旧的。
-    final bool changed = refreshed.code != cur.code ||
-        refreshed.firstMonday != cur.firstMonday ||
-        refreshed.totalWeeks != cur.totalWeeks;
-    return changed ? refreshed : null;
   }
 
   /// 今天是否已经自动拉取过（用于把频率限制为每天一次）
@@ -302,15 +330,23 @@ class SemesterCalendarService {
   /// 周次显示、上课提醒、桌面卡片全都依赖它，而它的权威值本来就在
   /// 教务系统的周历里。用户手动改过的值永不被覆盖 ——
   /// 手动设置是明确意图（比如补考周算作第 1 周），不能被一次联网抹掉。
-  static Future<void> _applyToAppState(SemesterInfo info) async {
+  ///
+  /// [force] 只给「服务端已把当前学期切到新学期」这一条路径用：
+  /// 旧学期存下的开学日期对新学期来说是错的，必须把 semesterStart 与
+  /// reminderSemester 成对换成新学期的值；否则新学期仍按旧开学日算周次，
+  /// 自动周次过滤会把新课全部滤掉（旧代码只在为空时写入 → 永不更新）。
+  static Future<void> _applyToAppState(
+    SemesterInfo info, {
+    bool force = false,
+  }) async {
     if (info.firstMonday.isEmpty) {
       return;
     }
     final AppState app = AppState.instance;
-    if (app.semesterStart.isNotEmpty) {
+    if (!force && app.semesterStart.isNotEmpty) {
       return;
     }
-    app.setSemesterStart(info.firstMonday);
+    await app.setSemesterStart(info.firstMonday, semester: info.code);
     // 顺手把当前周也算出来：否则要等下一次 WeekService.align 才更新
     app.setCurrentWeek(info.weekOf(DateTime.now()));
   }

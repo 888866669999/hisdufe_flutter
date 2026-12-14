@@ -148,4 +148,26 @@ void main() {
     expect(s3.isActive(14), isFalse);
     expect(s3.isActive(18), isTrue);
   });
+
+  test('培养方案：小标题与正文分处不同 <P> 时也能读到正文（回归）', () {
+    // 真实页面把「一、培养目标」与正文放在各自独立的 <P> 里；
+    // 早先只收「标题行自带正文」的行，introParagraphs 恒为空。
+    final d = PlanParser.parse(read('plan.html'));
+    expect(d.introParagraphs, isNotEmpty,
+        reason: '一、培养目标 的正文在下一段 <P> 里');
+    expect(d.introParagraphs.any((String p) => p.trim().isEmpty), isFalse);
+    // 小标题本身不应作为正文收进来
+    expect(
+      d.introParagraphs.any((String p) => p.startsWith('一、')),
+      isFalse,
+    );
+  });
+
+  test('个人信息：缺少学籍卡片表时抛 FormatException，而不是返回空档案', () {
+    // 返回空档案会被 PageDataLoader 当作成功结果写缓存，覆盖掉旧的有效资料。
+    expect(
+      () => ProfileParser.parse('<html><body>not a profile page</body></html>'),
+      throwsFormatException,
+    );
+  });
 }

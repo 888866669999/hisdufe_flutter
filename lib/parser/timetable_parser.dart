@@ -24,7 +24,9 @@ import '../model/models.dart';
 import 'html_lite.dart';
 
 class TimetableParseResult {
-  TimetableParseResult(this.timetable, this.semesters, this.weeks);
+  TimetableParseResult(this.timetable, this.semesters, this.weeks, {this.hasTable = true});
+
+  final bool hasTable;
 
   final Timetable timetable;
   final List<String> semesters;
@@ -55,7 +57,7 @@ class TimetableParser {
 
     final HtmlTable? table = HtmlLite.findTableById(html, 'kbtable');
     if (table == null) {
-      return TimetableParseResult(tt, _values(semOpts), _values(weekOpts));
+      return TimetableParseResult(tt, _values(semOpts), _values(weekOpts), hasTable: false);
     }
 
     int sectionRow = 0;
@@ -249,8 +251,13 @@ class TimetableParser {
       _fillRoomFromText(e, all);
     }
 
-    // 4) 稳定的 id：同一门课每次解析都能得到同一个 id
-    e.id = 'srv-$row-$col-${e.courseName}-${e.startWeek}-${e.endWeek}-${e.parity}';
+    // 4) 稳定的 id：同一门课每次解析都能得到同一个 id。
+    //    多段周次（`1-5,7-18`）要把各段都编进 id，否则同一格里同名课程
+    //    若按 1-4 / 5-18 拆成两条，外包络都是 1-18，id 会撞在一起。
+    final String rangeKey = e.weekRanges.length > 1
+        ? e.weekRanges.map((List<int> r) => '${r[0]}to${r[1]}').join('_')
+        : '${e.startWeek}-${e.endWeek}';
+    e.id = 'srv-$row-$col-${e.courseName}-$rangeKey-${e.parity}';
     return e;
   }
 
@@ -268,8 +275,9 @@ class TimetableParser {
 
   /// 从整段文本兜底提取周次/教室/教师
   static void _fillFromText(CourseEntry e, String text) {
+    // 周次可能是多段的：`1-5,7-18(周)`（教务处调课后强智的常见写法）
     final RegExp weekRe = RegExp(
-      r'\d+\s*[-—~]+\s*\d+\s*\(\s*(单|双)?周\s*\)|\(\s*(单|双)?周\s*\)',
+      r'\d+(?:\s*[-—~]\s*\d+)?(?:\s*[,，、]\s*\d+(?:\s*[-—~]\s*\d+)?)*\s*\(\s*(?:单|双)?周\s*\)|\(\s*(?:单|双)?周\s*\)',
     );
     final RegExpMatch? wm = weekRe.firstMatch(text);
     if (wm != null) {
@@ -306,7 +314,13 @@ class TimetableParser {
     }
   }
 
-  /// 从周次文本解析起始/结束周与单双周
+  /// 从周次文本解析单双周与周次区间。
+  ///
+  /// 周次可能是**多段**的：`1-5,7-18(周)`、`1-13,15-18(周)`，甚至离散的
+  /// `1,3,5(周)`——教务处「部分调课」把某一周摘出去后强智就是这么写的，
+  /// 而且调回原日期后仍是逗号分隔的多段，不会合并回 `1-18(周)`。
+  /// 早先只取第一段（`1-5`），从第 6 周起这门课在课表 / 提醒 / 桌面卡片上
+  /// 全部判定为「不活跃」——整门课凭空消失（真实数据回归）。
   static void _applyWeek(CourseEntry e, [String? text]) {
     final String t = (text == null || text.isEmpty) ? e.weekText : text;
     if (t.contains('双周')) {
@@ -316,22 +330,48 @@ class TimetableParser {
     } else {
       e.parity = 0;
     }
-    final RegExpMatch? r = RegExp(r'(\d+)\s*[-—~]+\s*(\d+)').firstMatch(t);
-    if (r != null) {
-      e.startWeek = int.tryParse(r.group(1)!) ?? 1;
-      e.endWeek = int.tryParse(r.group(2)!) ?? 18;
-    } else {
-      final RegExpMatch? single = RegExp(r'(\d+)').firstMatch(t);
-      if (single != null) {
-        final int v = int.tryParse(single.group(1)!) ?? 1;
-        e.startWeek = v;
-        e.endWeek = v;
+    // 只取「周次」部分：若文本还带节次（如 `1-18(周) 3-4节`），
+    // 「节」后面的数字不是周次。
+    final int jie = t.indexOf('节');
+    final String head = jie >= 0 ? t.substring(0, jie) : t;
+    final String norm = head
+        .replaceAll('，', ',')
+        .replaceAll('、', ',')
+        .replaceAll('；', ',')
+        .replaceAll(';', ',');
+    final List<List<int>> ranges = <List<int>>[];
+    final RegExp seg = RegExp(r'(\d+)\s*(?:[-—~至到]+\s*(\d+))?');
+    for (final RegExpMatch m in seg.allMatches(norm)) {
+      final int? a = int.tryParse(m.group(1)!);
+      final int? b = m.group(2) == null ? a : int.tryParse(m.group(2)!);
+      if (a == null || b == null || a <= 0 || b <= 0) {
+        continue;
+      }
+      ranges.add(<int>[a <= b ? a : b, a <= b ? b : a]);
+    }
+    if (ranges.isEmpty) {
+      if (e.endWeek < e.startWeek) {
+        final int tmp = e.startWeek;
+        e.startWeek = e.endWeek;
+        e.endWeek = tmp;
+      }
+      return;
+    }
+    // 排序并合并重叠/相邻区间（`1-8,9-16` 等价于 `1-16`）
+    ranges.sort((List<int> x, List<int> y) =>
+        x[0] != y[0] ? x[0].compareTo(y[0]) : x[1].compareTo(y[1]));
+    final List<List<int>> merged = <List<int>>[];
+    for (final List<int> r in ranges) {
+      if (merged.isNotEmpty && r[0] <= merged.last[1] + 1) {
+        if (r[1] > merged.last[1]) {
+          merged.last[1] = r[1];
+        }
+      } else {
+        merged.add(<int>[r[0], r[1]]);
       }
     }
-    if (e.endWeek < e.startWeek) {
-      final int tmp = e.startWeek;
-      e.startWeek = e.endWeek;
-      e.endWeek = tmp;
-    }
+    e.weekRanges = merged;
+    e.startWeek = merged.first[0];
+    e.endWeek = merged.last[1];
   }
 }

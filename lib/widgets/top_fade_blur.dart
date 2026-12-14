@@ -124,13 +124,15 @@ class _TopFadeBlurState extends State<TopFadeBlur> {
     ui.ImageFilter? filter;
     final ui.FragmentShader? shader = _shader;
     if (shader != null && ui.ImageFilter.isShaderFilterSupported) {
-      // uniform 顺序必须与 .frag 中声明一致：
-      //   0 号是 u_size —— 由**引擎**写入纹理尺寸，这里绝不能碰；
-      //   1 号 u_keep：满强度区结束、开始衰减的位置（归一化到整块高度）
-      //   2 号 u_fade：衰减到 0 的位置（= 底部，即 1.0）
+      // setFloat 的下标是「float 槽位」，不是 uniform 的个数：
+      //   uniform vec2 u_size 占 0、1 两个槽位（由**引擎**写入纹理尺寸，绝不能碰）；
+      //   2 号 u_keep：满强度区结束、开始衰减的位置（归一化到整块高度）；
+      //   3 号 u_fade：衰减到 0 的位置（= 底部，即 1.0）。
+      // 早先按 uniform 个数写成 1 / 2，结果把 0.62 写进了 u_size.y、1.0 写进
+      // u_keep，而 u_fade 永远是默认值 0 —— 渐变整个失效。
       shader
-        ..setFloat(1, widget.fadeStart)
-        ..setFloat(2, 1.0);
+        ..setFloat(2, widget.fadeStart)
+        ..setFloat(3, 1.0);
       filter = ui.ImageFilter.compose(
         // 外层：按纵向渐变压暗 alpha（我们的着色器）
         outer: ui.ImageFilter.shader(shader),

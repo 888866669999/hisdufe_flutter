@@ -1,21 +1,16 @@
-/// 登录页
+/// 登录页（纸墨课表 · Paper & Ink）
 ///
-/// ===== 流程（两步）=====
-///   1. 账号
-///   2. **密码与验证码同框** —— 两者放在同一个输入容器里，一起提交
-///
-/// 早先是「账号 → 密码 → 验证码」三步。合并成两步的原因：
-/// 密码和验证码都是「登录的凭据组成部分」，分两步会让用户多按一次按钮，
-/// 而验证码又需要配图片，单独占一屏反而不如与密码并排紧凑。
+/// ===== 设计 =====
+/// 把登录做成手账的「扉页」：朱砂印章 + 字标、大标题「欢迎回来」、细线纸面卡片；
+/// **学号、密码、验证码在同一屏一次填完**，点一次「登 录」提交
+/// （早先是「账号 → 密码与验证码」两步，按用户要求合并为一屏）。
+/// 主按钮是墨色实心块（夜间自动反转为骨白块），错误文案用朱砂。
 ///
 /// ===== 验证码自动识别 =====
-/// 首次登录同样自动识别并**填入**输入框（不只是会话失效后的重登）。
-/// 为什么是「填入」而不是「直接提交」：识别率约九成，
-/// 剩下的一成必须让用户能看见并改正 —— 静默提交错误验证码只会白费一次登录尝试。
-///
+/// 进页面就取图并自动识别、**填入**输入框（不是静默提交）：
+/// 识别率约九成，剩下一成必须让用户能看见并改正。
 /// 识别与图片是**同一张**：图变了、文本也必须跟着变。
-/// 早先鸿蒙版出现过「填的是识别结果、显示的却是另取的一张新图」，
-/// 用户直接提交必然失败，还会被误认为识别功能坏了。
+/// 登录失败后换一张新图并重新识别。
 library;
 
 import 'dart:typed_data';
@@ -25,11 +20,34 @@ import 'package:flutter/material.dart';
 import '../common/result.dart';
 import '../data/app_state.dart';
 import '../data/captcha_solver.dart';
-import '../widgets/credentials_box.dart';
 import '../data/credential_store.dart';
 import '../data/pref_store.dart';
 import '../network/qz_api.dart';
 import '../theme/theme.dart';
+import '../widgets/credentials_box.dart';
+
+const List<String> _kMonoFallback = <String>[
+  'RobotoMono',
+  'Roboto Mono',
+  'Courier New',
+  'Consolas',
+];
+
+TextStyle _mono({
+  double size = 11,
+  FontWeight weight = FontWeight.w700,
+  Color? color,
+  double? letterSpacing,
+}) {
+  return TextStyle(
+    fontFamily: 'monospace',
+    fontFamilyFallback: _kMonoFallback,
+    fontSize: size,
+    fontWeight: weight,
+    color: color,
+    letterSpacing: letterSpacing,
+  );
+}
 
 class LoginPage extends StatefulWidget {
   const LoginPage({required this.onLoggedIn, super.key});
@@ -41,12 +59,14 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
+  final AppState _app = AppState.instance;
+  late final QzApi _session = _app.api;
+  bool get _isCurrent => mounted && _app.isCurrentSession(_session);
+
   final TextEditingController _account = TextEditingController();
   final TextEditingController _password = TextEditingController();
   final TextEditingController _captcha = TextEditingController();
 
-  /// 1 = 账号；2 = 密码 + 验证码
-  int _step = 1;
   bool _busy = false;
   bool _remember = false;
   String _error = '';
@@ -56,13 +76,13 @@ class _LoginPageState extends State<LoginPage> {
   /// 正在识别验证码
   bool _solving = false;
 
-  /// 是否需要用户手动修正验证码（识别失败或识别结果被服务端拒绝）
+  /// 验证码提示（正在识别 / 已自动识别 / 未能识别）
   String _captchaHint = '';
 
   @override
   void initState() {
     super.initState();
-    _prefill();
+    _init();
   }
 
   @override
@@ -73,32 +93,36 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  Future<void> _init() async {
+    await _prefill();
+    if (!_isCurrent) return;
+    // 单屏登录：进页面就取验证码并自动识别填入
+    await _refreshCaptcha();
+  }
+
   Future<void> _prefill() async {
     // 账号总是回填（它不算敏感信息，且能少了每次输 12 位学号）
     final String saved = PrefStore.loadAccount();
-    if (saved.isNotEmpty) {
+    if (saved.isNotEmpty && _account.text.isEmpty) {
       _account.text = saved;
     }
-    _remember = PrefStore.loadRemember();
 
-    // 密码只在**密钥库里确实有凭据**时回填。
-    // 判据用「密钥库里有东西」而不是「记住开关是开的」：
-    // 开关有默认值，用它判断会把从没勾选过的用户也预填上密码。
     final Credential? cred = await CredentialStore.load();
-    if (cred != null && cred.password.isNotEmpty) {
+    if (!_isCurrent) return;
+    if (cred != null &&
+        cred.account == _account.text.trim() &&
+        _password.text.isEmpty) {
       _password.text = cred.password;
-    }
-    if (mounted) {
-      setState(() {});
+      // 密码来自密钥库 ⇒ 之前勾过「记住账号密码」，勾选框要跟着回填。
+      if (!_remember) {
+        setState(() => _remember = true);
+      }
     }
   }
 
   /// 取一张新验证码，并自动识别填入。
-  ///
-  /// 这是所有「需要验证码」时刻的统一入口：
-  /// 进入第二步、点图刷新、登录失败后换图，都走它。
   Future<void> _refreshCaptcha() async {
-    if (_solving) {
+    if (_solving || _busy || !_isCurrent) {
       return;
     }
     setState(() {
@@ -107,11 +131,9 @@ class _LoginPageState extends State<LoginPage> {
     });
 
     final CaptchaSolve? r = await CaptchaSolver.solve(
-      () => AppState.instance.api.fetchCaptcha(),
+      _session.fetchCaptcha,
     );
-    if (!mounted) {
-      return;
-    }
+    if (!_isCurrent) return;
     if (r == null) {
       setState(() {
         _solving = false;
@@ -135,32 +157,21 @@ class _LoginPageState extends State<LoginPage> {
     });
   }
 
-  void _next() {
-    if (_step == 1) {
-      if (_account.text.trim().isEmpty) {
-        setState(() => _error = '请输入账号');
-        return;
-      }
-      setState(() {
-        _error = '';
-        _step = 2;
-      });
-      // 进入第二步才取图：验证码与会话绑定，早取会因会话轮换而失效
-      _refreshCaptcha();
-      return;
-    }
-    _submit();
-  }
-
   Future<void> _submit() async {
-    if (_busy) {
+    if (_busy || _solving || !_isCurrent) return;
+    final String account = _account.text.trim();
+    final String password = _password.text;
+    final String captcha = _captcha.text.trim();
+    final bool remember = _remember;
+    if (account.isEmpty) {
+      setState(() => _error = '请输入学号');
       return;
     }
-    if (_password.text.isEmpty) {
+    if (password.isEmpty) {
       setState(() => _error = '请输入密码');
       return;
     }
-    if (_captcha.text.trim().isEmpty) {
+    if (captcha.isEmpty) {
       setState(() => _error = '请输入验证码');
       return;
     }
@@ -169,24 +180,16 @@ class _LoginPageState extends State<LoginPage> {
       _error = '';
     });
     try {
-      final LoginResult res = await AppState.instance.api.login(
-        _account.text.trim(),
-        _password.text,
-        _captcha.text.trim(),
-      );
-      if (!mounted) {
-        return;
-      }
+      final LoginResult res = await _session.login(account, password, captcha);
+      if (!_isCurrent) return;
       if (res.success) {
-        await PrefStore.saveAccount(_account.text.trim());
-        await PrefStore.saveRemember(_remember);
-        if (_remember) {
-          await CredentialStore.save(_account.text.trim(), _password.text);
-        } else {
-          await CredentialStore.clear();
-        }
-        await AppState.instance.onLoggedIn(_account.text.trim());
-        widget.onLoggedIn();
+        final bool committed = await _app.onLoggedIn(
+          account,
+          session: _session,
+          password: password,
+          rememberPassword: remember,
+        );
+        if (_isCurrent && committed) widget.onLoggedIn();
         return;
       }
       setState(() {
@@ -197,7 +200,7 @@ class _LoginPageState extends State<LoginPage> {
       _captcha.text = '';
       await _refreshCaptcha();
     } catch (e) {
-      if (!mounted) {
+      if (!_isCurrent) {
         return;
       }
       setState(() {
@@ -214,137 +217,31 @@ class _LoginPageState extends State<LoginPage> {
     return '登录失败，请重试';
   }
 
+  // ==================== 界面（纸墨版 · 单屏） ====================
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: context.schedBgColor,
       // 键盘弹出时压缩布局，保证按钮可见
       resizeToAvoidBottomInset: true,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(Gaps.l),
+            padding: const EdgeInsets.fromLTRB(22, 20, 22, 20),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  // 校徽（与启动闪屏、桌面图标同一份源图）。
-                  // 早先是 `Icons.school_outlined`——Material 的通用
-                  // 「学士帽小人」占位图，与本校无关。
-                  Image.asset('assets/logo.png', height: 56),
-                  const SizedBox(height: 12),
-                  Text('hi山财',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w700,
-                        color: context.textPrimary,
-                      )),
-                  const SizedBox(height: 4),
-                  Text('山东财经大学 · 教务系统',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                          fontSize: 12, color: context.textTertiary)),
-                  const SizedBox(height: 28),
-                  _stepDots(),
-                  const SizedBox(height: 8),
-                  Text(
-                    _step == 1 ? '请输入账号' : '请输入密码与验证码',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 13, color: context.textSecondary),
-                  ),
+                  _brandRow(),
+                  const SizedBox(height: 24),
+                  _headline(),
                   const SizedBox(height: 18),
-                  if (_step == 1)
-                    TextField(
-                      controller: _account,
-                      keyboardType: TextInputType.number,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(hintText: '学号'),
-                      onSubmitted: (_) => _next(),
-                    ),
-                  if (_step == 2) ...<Widget>[
-                    // 密码与验证码同框（与重新验证弹窗共用同一组件，保证两处一致）
-                    CredentialsBox(
-                      password: _password,
-                      captcha: _captcha,
-                      captchaBytes: _captchaBytes,
-                      solving: _solving,
-                      onRefreshCaptcha: () {
-                        _captcha.text = '';
-                        _refreshCaptcha();
-                      },
-                      onSubmit: _submit,
-                    ),
-                    if (_captchaHint.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: <Widget>[
-                          if (_solving)
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: context.textTertiary,
-                              ),
-                            ),
-                          if (_solving) const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _captchaHint,
-                              style: TextStyle(
-                                  fontSize: 11, color: context.textTertiary),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    Row(
-                      children: <Widget>[
-                        Checkbox(
-                          value: _remember,
-                          onChanged: (bool? v) =>
-                              setState(() => _remember = v ?? false),
-                        ),
-                        const Text('记住账号密码',
-                            style: TextStyle(fontSize: 13)),
-                      ],
-                    ),
-                  ],
-                  if (_error.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 6),
-                    Text(_error,
-                        style: TextStyle(
-                            fontSize: 12, color: context.dangerColor)),
-                  ],
-                  const SizedBox(height: 18),
-                  FilledButton(
-                    onPressed: _busy ? null : _next,
-                    child: Text(_busy
-                        ? '请稍候…'
-                        : (_step == 1 ? '下一步' : '登 录')),
-                  ),
-                  if (_step > 1) ...<Widget>[
-                    const SizedBox(height: 8),
-                    TextButton(
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() {
-                                _error = '';
-                                _captchaHint = '';
-                                _step = 1;
-                              }),
-                      child: const Text('返回上一步'),
-                    ),
-                  ],
+                  _paperCard(child: _form()),
                   const SizedBox(height: 20),
-                  Text(
-                    '仅用于本人账号的正当学习用途',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11, color: context.textTertiary),
-                  ),
+                  _footNote(),
                 ],
               ),
             ),
@@ -354,22 +251,406 @@ class _LoginPageState extends State<LoginPage> {
     );
   }
 
-  Widget _stepDots() {
-    // 现在是两步
-    const int total = 2;
+  /// 朱砂印章 + 字标 + 右侧「教务系统 · 只读」。
+  Widget _brandRow() {
     return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        for (int i = 1; i <= total; i++)
-          Container(
-            width: i == _step ? 22 : 8,
-            height: 8,
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            decoration: BoxDecoration(
-              color: i <= _step ? context.brandColor : context.surfaceVariant,
-              borderRadius: BorderRadius.circular(4),
+        Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: context.brandColor,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          alignment: Alignment.center,
+          child: const Text(
+            '财',
+            style: TextStyle(
+              fontFamily: 'serif',
+              fontSize: 16,
+              fontWeight: FontWeight.w900,
+              height: 1.1,
+              color: Color(0xFFFDF6EC),
             ),
           ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          'hi山财',
+          style: TextStyle(
+            fontSize: 19,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.3,
+            color: context.textPrimary,
+          ),
+        ),
+        const Spacer(),
+        Text(
+          '教务系统 · 只读',
+          style: _mono(size: 9, color: context.textTertiary, letterSpacing: 1.2),
+        ),
+      ],
+    );
+  }
+
+  /// 大标题「欢迎回来」+ 朱砂「山财」印章。
+  Widget _headline() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                '山东财经大学 · 教务系统',
+                style: _mono(
+                  size: 9.5,
+                  weight: FontWeight.w600,
+                  color: context.textTertiary,
+                  letterSpacing: 1.4,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '欢迎回来',
+                style: TextStyle(
+                  fontSize: 32,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.8,
+                  height: 1.08,
+                  color: context.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 10),
+        _stamp('山财'),
+      ],
+    );
+  }
+
+  /// 朱砂印章（两字竖排、微旋），与课表报头的「本周」印章同一形制。
+  Widget _stamp(String text) {
+    final String a = text.substring(0, 1);
+    final String b = text.length > 1 ? text.substring(1) : '';
+    return Transform.rotate(
+      angle: -0.07,
+      child: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(
+          color: context.brandColor,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        alignment: Alignment.center,
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(3),
+            border: Border.all(color: const Color(0x66FFF4E9), width: 1.2),
+          ),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                a,
+                style: const TextStyle(
+                  fontFamily: 'serif',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.05,
+                  color: Color(0xFFFDF4E9),
+                ),
+              ),
+              if (b.isNotEmpty)
+                Text(
+                  b,
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w900,
+                    height: 1.05,
+                    color: Color(0xFFFDF4E9),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 纸面卡片：纸面底 + 细线边 + 16px 圆角。
+  Widget _paperCard({required Widget child}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+      decoration: BoxDecoration(
+        color: context.surfaceColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.dividerColor),
+      ),
+      child: child,
+    );
+  }
+
+  /// 单屏表单：学号 + 密码与验证码同框 + 记住账号密码 + 登录。
+  Widget _form() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        // ---- 学号 ----
+        Row(
+          children: <Widget>[
+            Text(
+              '学号',
+              style: _mono(
+                size: 9.5,
+                color: context.textTertiary,
+                letterSpacing: 1.6,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              'STUDENT ID',
+              style: _mono(
+                size: 9,
+                weight: FontWeight.w600,
+                color: context.textTertiary.withValues(alpha: 0.7),
+                letterSpacing: 1.4,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: context.surfaceVariant,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: context.dividerColor),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.badge_outlined,
+                size: 18,
+                color: context.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: TextField(
+                controller: _account,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
+                style: TextStyle(
+                  fontFamily: 'monospace',
+                  fontFamilyFallback: _kMonoFallback,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.5,
+                  color: context.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: '请输入学号',
+                  hintStyle: TextStyle(
+                    fontFamily: null,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0,
+                    color: context.textTertiary,
+                  ),
+                  filled: false,
+                  isDense: true,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 9),
+                ),
+              ),
+            ),
+          ],
+        ),
+        Container(height: 1, color: context.dividerColor),
+        const SizedBox(height: 14),
+
+        // ---- 密码与验证码同框（与重新验证弹窗共用同一组件） ----
+        CredentialsBox(
+          password: _password,
+          captcha: _captcha,
+          captchaBytes: _captchaBytes,
+          solving: _solving,
+          onRefreshCaptcha: () {
+            _captcha.text = '';
+            _refreshCaptcha();
+          },
+          onSubmit: _submit,
+        ),
+        if (_captchaHint.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              if (_solving)
+                SizedBox(
+                  width: 12,
+                  height: 12,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: context.textTertiary,
+                  ),
+                ),
+              if (_solving) const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _captchaHint,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: context.textTertiary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 14),
+        _rememberRow(),
+        if (_error.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 10),
+          _errorText(),
+        ],
+        const SizedBox(height: 16),
+        _primaryButton('登 录'),
+      ],
+    );
+  }
+
+  Widget _errorText() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Container(
+          width: 3,
+          height: 13,
+          margin: const EdgeInsets.only(top: 2, right: 6),
+          color: context.dangerColor,
+        ),
+        Expanded(
+          child: Text(
+            _error,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              fontWeight: FontWeight.w600,
+              color: context.dangerColor,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 纸墨复选框：勾选 = 朱砂实心小方块 + 白勾。
+  Widget _rememberRow() {
+    return GestureDetector(
+      onTap: () => setState(() => _remember = !_remember),
+      behavior: HitTestBehavior.opaque,
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              color: _remember ? context.brandColor : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: _remember ? context.brandColor : context.textTertiary,
+                width: 1.5,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: _remember
+                ? const Icon(Icons.check, size: 13, color: Color(0xFFFFF9F0))
+                : null,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '记住账号密码',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: context.textSecondary,
+            ),
+          ),
+          const Spacer(),
+          Text(
+            '存于系统密钥库',
+            style: _mono(size: 9, color: context.textTertiary, letterSpacing: 0.3),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 主按钮：墨色实心块（夜间自动反转为骨白底 + 墨字）。
+  Widget _primaryButton(String label) {
+    final bool disabled = _busy;
+    final Color fg = context.schedBgColor;
+    return GestureDetector(
+      onTap: disabled ? null : _submit,
+      behavior: HitTestBehavior.opaque,
+      child: Opacity(
+        opacity: disabled ? 0.55 : 1,
+        child: Container(
+          height: 48,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: context.textPrimary,
+            borderRadius: BorderRadius.circular(11),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                disabled ? '请稍候…' : label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 2,
+                  color: fg,
+                ),
+              ),
+              if (!disabled) ...<Widget>[
+                const SizedBox(width: 6),
+                Icon(Icons.arrow_forward_rounded, size: 16, color: fg),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _footNote() {
+    return Column(
+      children: <Widget>[
+        Container(height: 1, color: context.dividerColor),
+        const SizedBox(height: 12),
+        Text(
+          '仅用于本人账号的正当学习用途 · 只读访问 · 低频请求',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 10.5,
+            letterSpacing: 0.3,
+            color: context.textTertiary,
+          ),
+        ),
       ],
     );
   }

@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hi山财 · 前端重设计提案 01 · 纸墨课表 Paper &amp; Ink</title>
+<style>
+  :root{
+    --paper:#F4EFE4; --card:#FBF8F1; --ink:#211D17; --ink2:#6E6455; --ink3:#A09581;
+    --rule:#E0D6C3; --rule2:#CFC3AB;
+    --accent:#C0432C; --accent-deep:#9E3220; --accent-fill:#C0432C; --wash:rgba(192,67,44,.055);
+    --teal:#2F6B61; --ochre:#A57A2B;
+    --mono:"JetBrains Mono","IBM Plex Mono","Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+    --sans:"Inter","HarmonyOS Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+    --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-font-smoothing:antialiased}
+  body{
+    font-family:var(--sans); color:var(--ink);
+    background-color:#DBD3C1;
+    background-image:linear-gradient(rgba(33,29,23,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(33,29,23,.045) 1px,transparent 1px);
+    background-size:26px 26px;
+    padding:56px 48px 96px;
+  }
+  .board{max-width:1540px;margin:0 auto}
+
+  /* ---------- board header ---------- */
+  .eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.2em;color:var(--ink2);text-transform:uppercase;display:flex;align-items:center;gap:10px}
+  .eyebrow::before{content:"";width:26px;height:1.5px;background:var(--accent)}
+  h1.title{font-size:52px;font-weight:800;letter-spacing:-.025em;line-height:1.08;margin:18px 0 6px}
+  h1.title em{font-style:normal;font-family:var(--serif);font-weight:900;color:var(--accent);margin-right:6px}
+  .lead{font-size:15px;line-height:1.85;color:var(--ink2);max-width:820px;margin-top:14px}
+  .lead b{color:var(--ink);font-weight:700}
+
+  .principles{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:34px 0 8px}
+  .pr{background:var(--card);border:1px solid var(--rule);border-radius:12px;padding:16px 18px 17px;position:relative}
+  .pr .no{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:var(--accent);font-weight:700}
+  .pr b{display:block;font-size:14.5px;font-weight:800;margin:7px 0 5px;letter-spacing:-.01em}
+  .pr span{font-size:12px;line-height:1.7;color:var(--ink2)}
+
+  .tokens{display:flex;flex-wrap:wrap;gap:26px;margin-top:30px;align-items:flex-start}
+  .tok-group{display:flex;gap:10px;flex-wrap:wrap}
+  .sw{width:92px;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:6px 6px 8px}
+  .sw i{display:block;height:34px;border-radius:6px;border:1px solid rgba(33,29,23,.08)}
+  .sw b{display:block;font-size:10.5px;font-weight:700;margin-top:6px}
+  .sw code{font-family:var(--mono);font-size:9px;color:var(--ink3);letter-spacing:.02em}
+  .tok-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;color:var(--ink2);margin-bottom:7px;text-transform:uppercase}
+
+  /* ---------- gallery ---------- */
+  .gallery{display:flex;flex-wrap:wrap;gap:54px 40px;margin-top:56px;align-items:flex-start}
+  .shot{display:flex;flex-direction:column;gap:14px;width:408px}
+  .shot .cap{display:flex;gap:12px;align-items:baseline;padding:0 4px}
+  .shot .cap .idx{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--accent);letter-spacing:.08em}
+  .shot .cap b{font-size:14px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
+  .shot .cap span{font-size:11.5px;color:var(--ink2);line-height:1.55}
+  .device{background:#191712;border-radius:46px;padding:10px;
+    box-shadow:0 2px 0 rgba(255,255,255,.14) inset, 0 34px 60px -26px rgba(20,16,10,.55), 0 8px 20px -8px rgba(20,16,10,.35)}
+  .phone{width:388px;height:844px;background:var(--paper);border-radius:36px;overflow:hidden;position:relative;
+    display:flex;flex-direction:column;color:var(--ink);font-family:var(--sans)}
+
+  /* ---------- shared phone chrome ---------- */
+  .statusbar{height:32px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 26px;
+    font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.02em;color:var(--ink)}
+  .sb-icons{display:flex;align-items:center;gap:5px}
+  .sb-icons svg{display:block}
+  .overline{font-family:var(--mono);font-size:9px;letter-spacing:.14em;color:var(--ink3);text-transform:uppercase}
+  .mono{font-family:var(--mono);font-feature-settings:"tnum" 1}
+
+  .dock{height:62px;flex:none;display:flex;border-top:1px solid var(--rule);background:var(--paper)}
+  .tab{flex:1;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+    font-size:9px;font-weight:700;letter-spacing:.08em;color:var(--ink3)}
+  .tab svg{width:21px;height:21px;display:block}
+  .tab.active{color:var(--accent)}
+  .tab.active::before{content:"";position:absolute;top:-1px;left:50%;transform:translateX(-50%);width:20px;height:2.5px;background:var(--accent-fill);border-radius:0 0 2px 2px}
+
+  /* ============ 01 timetable ============ */
+  .tt-head{flex:none;padding:8px 16px 0 18px}
+  .brandrow{display:flex;align-items:center;justify-content:space-between;height:26px}
+  .brand{display:flex;align-items:center;gap:7px;flex:none;white-space:nowrap}
+  .seal-mini{width:19px;height:19px;border-radius:4px;background:var(--accent-fill);color:#FDF6EC;font-family:var(--serif);
+    font-weight:900;font-size:12px;display:flex;align-items:center;justify-content:center;line-height:1;flex:none;
+    box-shadow:inset 0 0 0 1.5px rgba(253,246,236,.35)}
+  .brandname{font-size:13px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
+  .brand .overline{margin-left:3px;white-space:nowrap}
+  .head-actions{display:flex;gap:6px;flex:none}
+  .chip-btn{display:inline-flex;align-items:center;gap:4px;height:27px;padding:0 9px;border:1px solid var(--rule2);
+    border-radius:8px;background:transparent;color:var(--ink2);font-family:var(--sans);font-size:10.5px;font-weight:700;letter-spacing:.02em;white-space:nowrap;flex:none}
+  .chip-btn svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .masthead{display:flex;align-items:flex-end;justify-content:space-between;margin-top:7px}
+  .week-title{font-size:35px;font-weight:800;letter-spacing:-.02em;line-height:1.02;display:flex;align-items:center;gap:7px}
+  .week-title svg{width:16px;height:16px;stroke:var(--ink3);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;margin-top:7px}
+  .mh-sub{margin-top:6px;font-size:10.5px;color:var(--ink2);display:flex;align-items:center;gap:6px;font-weight:600}
+  .mh-sub .dot{color:var(--ink3)}
+  .mh-sub .mono{font-size:10.5px}
+  .stamp{width:40px;height:40px;border-radius:5px;background:var(--accent-fill);color:#FDF4E9;font-family:var(--serif);font-weight:900;
+    font-size:14px;line-height:1.08;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    transform:rotate(-4deg);box-shadow:inset 0 0 0 1.5px rgba(253,244,233,.42), 0 2px 0 rgba(158,50,32,.25);margin-bottom:4px;flex:none}
+  .ticks{display:flex;align-items:flex-end;gap:2.5px;height:10px;margin-top:9px}
+  .ticks i{flex:1;height:3px;background:var(--rule);border-radius:1px}
+  .ticks i.past{background:var(--ink3);opacity:.55}
+  .ticks i.now{background:var(--accent-fill);height:9px;border-radius:1.5px}
+
+  .wd-row{flex:none;display:grid;grid-template-columns:30px repeat(7,1fr);gap:3px;padding:2px 10px 0 6px;height:48px;align-items:end}
+  .wd-gutter{font-family:var(--mono);font-size:8px;color:var(--ink3);padding-bottom:9px;letter-spacing:.04em}
+  .wd{display:flex;flex-direction:column;align-items:center;gap:2px}
+  .wd b{font-size:10.5px;font-weight:700;color:var(--ink2)}
+  .wd .d{font-family:var(--mono);font-size:11.5px;font-weight:600;color:var(--ink2);width:23px;height:23px;display:flex;align-items:center;justify-content:center;border-radius:50%}
+  .wd .d.today{background:var(--accent-fill);color:#FFF9F0;font-weight:700}
+  .wd.today b{color:var(--accent)}
+
+  .tt-grid{flex:1;min-height:0;display:grid;grid-template-columns:30px repeat(7,1fr);grid-template-rows:repeat(5,minmax(0,1fr));
+    gap:3px 3px;padding:3px 10px 2px 6px;position:relative}
+  .today-band{position:absolute;left:39px;top:3px;bottom:2px;width:46.3px;border-radius:9px;background:var(--wash);
+    box-shadow:inset 0 0 0 1px rgba(192,67,44,.12);pointer-events:none}
+  .sec{display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding-left:1px;position:relative;z-index:1}
+  .sec b{font-size:9.5px;font-weight:800;color:var(--ink2);letter-spacing:.01em;white-space:nowrap}
+  .sec i{font-style:normal;font-family:var(--mono);font-size:7.5px;color:var(--ink3);margin-top:2px;line-height:1.25}
+  .cell{min-width:0;min-height:0;display:flex;flex-direction:column;gap:3px;border-radius:7px;overflow:hidden;padding:2px;position:relative;z-index:1}
+
+  .p-indigo{--tint:#E4EAF2;--cink:#2A4363;--bar:#3C5D88}
+  .p-terra{--tint:#F4E2DA;--cink:#873724;--bar:#B54A2E}
+  .p-ochre{--tint:#F2E7D0;--cink:#6C511B;--bar:#A47A2B}
+  .p-pine{--tint:#DEEAE2;--cink:#1F554B;--bar:#2F6F61}
+  .p-plum{--tint:#ECE0E8;--cink:#5C3450;--bar:#844C70}
+  .p-slate{--tint:#E0E5EC;--cink:#293A4E;--bar:#435A75}
+  .p-sepia{--tint:#EFE4D5;--cink:#6A4829;--bar:#93703F}
+  .p-moss{--tint:#E7EDDD;--cink:#46602F;--bar:#66833F}
+
+  .tile{background:var(--tint);color:var(--cink);border-radius:6px;padding:5px 4px 4px 7px;box-shadow:inset 2.5px 0 0 var(--bar);
+    display:flex;flex-direction:column;flex:1 1 0;min-height:0;overflow:hidden}
+  .tile .nm{font-size:11px;font-weight:800;line-height:1.16;letter-spacing:-.01em;
+    display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+  .tile.tight .nm{font-size:9px;line-height:1.2;-webkit-line-clamp:5}
+  .tile .rm{margin-top:auto;padding-top:2px;font-family:var(--mono);font-size:7.5px;font-weight:600;opacity:.85;letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile .tag{align-self:flex-start;font-size:7.5px;font-weight:800;line-height:1;padding:2px 3.5px;border:1px solid currentColor;border-radius:3px;opacity:.72;letter-spacing:.04em;margin-bottom:1px}
+
+  .tt-foot{flex:none;padding:4px 16px 7px 12px}
+  .remark{display:flex;gap:7px;align-items:baseline;font-size:9px;color:var(--ink3);line-height:1.5}
+  .rm-label{flex:none;font-family:var(--mono);font-size:8.5px;font-weight:700;color:var(--ink2);letter-spacing:.08em;border-right:2px solid var(--accent);padding-right:6px}
+  .remark p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+
+  /* ============ 02 week picker ============ */
+  .phone.picker{background:#B9B09C}
+  .ghost{position:absolute;inset:0;padding:8px 16px 0 18px;opacity:.5;filter:saturate(.2);pointer-events:none}
+  .ghost .week-title{color:#4A4234}
+  .sheet{position:absolute;left:0;right:0;bottom:0;top:132px;background:var(--paper);border-radius:24px 24px 0 0;
+    padding:10px 18px 20px;display:flex;flex-direction:column;box-shadow:0 -18px 40px -18px rgba(20,16,10,.45)}
+  .grab{width:38px;height:4px;border-radius:2px;background:var(--rule2);margin:0 auto 12px;flex:none}
+  .sheet-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:12px;flex:none}
+  .sheet-h b{font-size:19px;font-weight:800;letter-spacing:-.01em}
+  .sheet-h span{font-family:var(--mono);font-size:10px;color:var(--ink3);letter-spacing:.06em}
+  .mode{display:flex;align-items:center;gap:11px;border:1px solid var(--rule2);border-radius:11px;padding:11px 12px;background:var(--card);margin-bottom:8px;flex:none}
+  .mode.on{border-color:var(--ink);box-shadow:inset 0 0 0 .5px var(--ink)}
+  .radio{width:18px;height:18px;border-radius:50%;border:1.6px solid var(--ink3);flex:none;display:flex;align-items:center;justify-content:center}
+  .mode.on .radio{border-color:var(--accent)}
+  .mode.on .radio::after{content:"";width:9px;height:9px;border-radius:50%;background:var(--accent-fill)}
+  .mode .tx{flex:1;min-width:0}
+  .mode .tx b{display:block;font-size:13.5px;font-weight:800}
+  .mode .tx span{display:block;font-size:10.5px;color:var(--ink3);margin-top:2px;font-weight:500}
+  .mode .now{font-size:9px;font-weight:800;color:var(--accent);border:1px solid var(--accent);border-radius:4px;padding:2px 5px;letter-spacing:.08em}
+  .subline{display:flex;align-items:center;gap:10px;margin:12px 0 9px;flex:none}
+  .subline b{font-size:11px;font-weight:800;letter-spacing:.04em;color:var(--ink2)}
+  .subline i{flex:1;height:1px;background:var(--rule)}
+  .subline span{font-family:var(--mono);font-size:9px;color:var(--ink3);letter-spacing:.06em}
+  .wgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;flex:none}
+  .wn{height:43px;border:1px solid var(--rule);border-radius:9px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background:var(--card)}
+  .wn b{font-family:var(--mono);font-size:13px;font-weight:600;color:var(--ink)}
+  .wn s{text-decoration:none;font-size:7px;font-weight:700;color:var(--ink3);letter-spacing:.04em;height:8px;line-height:8px}
+  .wn.past b{color:var(--ink3)}
+  .wn.now{background:var(--accent-fill);border-color:var(--accent-fill);box-shadow:0 4px 10px -4px rgba(192,67,44,.55)}
+  .wn.now b{color:#FFF9F0;font-weight:700}
+  .wn.now s{color:rgba(255,246,236,.85)}
+  .sheet-foot{margin-top:auto;padding-top:12px;flex:none}
+  .sheet-foot .cur{text-align:center;font-size:10.5px;color:var(--ink3);margin-bottom:10px;font-weight:600}
+  .btn-ink{height:47px;border-radius:11px;background:var(--ink);color:var(--paper);font-size:14px;font-weight:800;letter-spacing:.06em;
+    display:flex;align-items:center;justify-content:center;width:100%}
+
+  /* ============ 03 score ============ */
+  .page-head{flex:none;padding:6px 18px 0}
+  .page-head .overline{display:block;margin-bottom:5px}
+  .page-title{display:flex;align-items:flex-end;justify-content:space-between}
+  .page-title h2{font-size:31px;font-weight:800;letter-spacing:-.02em;line-height:1.05}
+  .sub-mono{font-size:10.5px;color:var(--ink2);margin-top:7px;font-weight:600;display:flex;gap:6px;align-items:center}
+  .sub-mono .dot{color:var(--ink3)}
+  .receipt{margin:14px 18px 0;flex:none;background:var(--card);border-top:2px solid var(--ink);border-bottom:2px solid var(--ink);padding:13px 4px 12px;position:relative}
+  .receipt::before{content:"";position:absolute;left:0;right:0;top:5px;height:1px;background:var(--rule)}
+  .receipt::after{content:"";position:absolute;left:0;right:0;bottom:4px;height:1px;background:var(--rule)}
+  .r-grid{display:grid;grid-template-columns:1.25fr 1fr 1fr 1fr;padding-top:4px}
+  .r-col{padding:0 4px 0 12px;border-left:1px solid var(--rule)}
+  .r-col:first-child{border-left:none;padding-left:12px}
+  .r-col em{display:block;font-style:normal;font-size:9px;font-weight:700;letter-spacing:.1em;color:var(--ink3);margin-bottom:4px}
+  .r-col b{font-family:var(--mono);font-size:23px;font-weight:700;letter-spacing:-.03em;line-height:1;color:var(--ink);font-feature-settings:"tnum" 1}
+  .r-col:first-child b{font-size:29px;color:var(--accent)}
+  .r-col small{font-family:var(--mono);font-size:8.5px;color:var(--ink3);margin-left:3px;letter-spacing:.02em}
+  .filters{flex:none;display:flex;align-items:center;gap:15px;padding:13px 18px 0}
+  .f-tab{font-size:11.5px;font-weight:700;color:var(--ink3);padding-bottom:6px;border-bottom:2px solid transparent;letter-spacing:.03em}
+  .f-tab.on{color:var(--ink);border-bottom-color:var(--accent)}
+  .f-search{margin-left:auto;display:flex;align-items:center;gap:5px;color:var(--ink3);font-size:11px;border-bottom:1px solid var(--rule2);padding-bottom:5px;width:104px}
+  .f-search svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round}
+  .list-head{flex:none;display:flex;align-items:center;gap:9px;padding:13px 18px 7px}
+  .list-head b{font-size:11px;font-weight:800;letter-spacing:.02em;color:var(--ink2);white-space:nowrap}
+  .list-head i{flex:1;height:1px;background:var(--rule)}
+  .list-head span{font-family:var(--mono);font-size:9px;color:var(--ink3);white-space:nowrap;letter-spacing:.04em}
+  .rows{flex:1;min-height:0;overflow:hidden;padding:0 18px}
+  .row{display:flex;align-items:center;gap:10px;padding:7.5px 0;border-bottom:1px solid var(--rule)}
+  .row .tick{width:4px;height:26px;border-radius:2px;background:var(--bar);flex:none}
+  .row .info{flex:1;min-width:0}
+  .row .info b{display:block;font-size:12.8px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .row .info span{display:block;font-family:var(--mono);font-size:8.5px;color:var(--ink3);margin-top:2.5px;letter-spacing:.02em}
+  .row .score{font-family:var(--mono);font-size:19px;font-weight:700;letter-spacing:-.03em;color:var(--ink);flex:none;display:flex;align-items:baseline;gap:1px}
+  .row .score small{font-family:var(--sans);font-size:8.5px;font-weight:600;color:var(--ink3)}
+  .row .score.fail{color:var(--accent)}
+
+  /* ============ 04 calendar ============ */
+  .cal-head{flex:none;display:flex;align-items:center;gap:11px;padding:6px 18px 0}
+  .sq-btn{width:32px;height:32px;border-radius:9px;border:1px solid var(--rule2);display:flex;align-items:center;justify-content:center;color:var(--ink2);flex:none}
+  .sq-btn svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .cal-title{flex:1}
+  .cal-title b{display:block;font-size:17px;font-weight:800;letter-spacing:-.01em;line-height:1.15}
+  .cal-title span{display:block;font-family:var(--mono);font-size:8.5px;color:var(--ink3);letter-spacing:.04em;margin-top:3px}
+  .cal-pick{flex:none;display:flex;align-items:center;gap:8px;margin:13px 18px 0}
+  .sel{flex:1;display:flex;align-items:center;justify-content:space-between;height:38px;padding:0 11px;border:1px solid var(--rule2);border-radius:10px;background:var(--card);font-size:12px;font-weight:700}
+  .sel svg{width:13px;height:13px;stroke:var(--ink3);fill:none;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+  .refresh{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:700;color:var(--accent);white-space:nowrap}
+  .refresh svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .cal-card{flex:none;margin:14px 18px 0;background:var(--card);border:1px solid var(--rule);border-radius:14px;padding:13px 10px 10px}
+  .month{display:flex;align-items:baseline;gap:8px;padding:0 6px 8px}
+  .month b{font-size:15px;font-weight:800;letter-spacing:-.01em}
+  .month span{font-family:var(--mono);font-size:9px;color:var(--ink3);letter-spacing:.06em}
+  .cal{display:grid;grid-template-columns:repeat(7,1fr);row-gap:2px;text-align:center}
+  .cal .h{font-size:9.5px;font-weight:700;color:var(--ink3);padding-bottom:6px}
+  .cal .d{padding:3px 0 4px;border-radius:9px}
+  .cal .d .n{font-family:var(--mono);font-size:13px;font-weight:600;width:25px;height:25px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;letter-spacing:-.02em}
+  .cal .d .w{display:block;font-family:var(--mono);font-size:7px;color:var(--ink3);margin-top:1px;letter-spacing:.02em;height:9px;line-height:9px}
+  .cal .d.out .n{color:var(--ink3);opacity:.5}
+  .cal .d.out .w{opacity:.45}
+  .cal .d.today{background:var(--wash);box-shadow:inset 0 0 0 1px rgba(192,67,44,.22)}
+  .cal .d.today .n{background:var(--accent-fill);color:#FFF9F0;font-weight:700}
+  .cal .d.today .w{color:var(--accent);font-weight:800}
+  .sched{margin:14px 18px 0;flex:none}
+  .sched-h{display:flex;align-items:center;gap:9px;margin-bottom:3px}
+  .sched-h b{font-size:11px;font-weight:800;letter-spacing:.03em;color:var(--ink2)}
+  .sched-h i{flex:1;height:1px;background:var(--rule)}
+  .sched-h span{font-family:var(--mono);font-size:8.5px;color:var(--ink3);letter-spacing:.05em}
+  .srow{display:flex;align-items:center;justify-content:space-between;padding:7px 2px;border-bottom:1px solid var(--rule)}
+  .srow .l{display:flex;align-items:center;gap:9px}
+  .srow .l i{width:15px;height:15px;border-radius:50%;border:1.4px solid var(--ink2);font-style:normal;font-family:var(--mono);font-size:7.5px;font-weight:700;display:flex;align-items:center;justify-content:center;color:var(--ink2)}
+  .srow .l b{font-size:12px;font-weight:700}
+  .srow .r{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink2);letter-spacing:.02em}
+  .cal-note{flex:none;margin:14px 18px 0;padding:2px 0 2px 9px;border-left:2px solid var(--rule2);font-size:9.5px;color:var(--ink3);line-height:1.65;letter-spacing:.01em}
+  .cal-foot{margin-top:auto;flex:none;padding:10px 18px 16px}
+  .btn-line{height:45px;border-radius:11px;border:1.5px solid var(--ink);display:flex;align-items:center;justify-content:center;font-size:13.5px;font-weight:800;letter-spacing:.08em;color:var(--ink)}
+
+  /* ============ 05 profile ============ */
+  .me-head{flex:none;display:flex;align-items:flex-start;justify-content:space-between;padding:6px 18px 0}
+  .me-card{flex:none;margin:14px 18px 0;display:flex;align-items:center;gap:13px}
+  .avatar{width:58px;height:58px;border-radius:50%;background:var(--card);border:1.5px solid var(--ink);flex:none;position:relative;
+    display:flex;align-items:center;justify-content:center;font-family:var(--serif);font-weight:900;font-size:24px;color:var(--accent)}
+  .avatar::after{content:"";position:absolute;inset:3px;border-radius:50%;border:1px solid var(--rule2)}
+  .avatar .cam{position:absolute;right:-2px;bottom:-1px;width:20px;height:20px;border-radius:50%;background:var(--accent-fill);border:2px solid var(--paper);
+    display:flex;align-items:center;justify-content:center;color:#FFF6EC}
+  .avatar .cam svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .me-id{flex:1;min-width:0}
+  .me-name{display:flex;align-items:center;gap:8px}
+  .me-name b{font-size:21px;font-weight:800;letter-spacing:-.01em}
+  .me-name .stamp-s{font-size:8px;font-weight:900;font-family:var(--serif);color:var(--accent);border:1.5px solid var(--accent);border-radius:3px;padding:2px 4px;line-height:1;letter-spacing:.08em}
+  .me-id .sid{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink2);margin-top:5px;letter-spacing:.03em}
+  .me-id .cls{font-size:10.5px;color:var(--ink3);margin-top:3px;font-weight:600}
+  .stats{flex:none;display:grid;grid-template-columns:repeat(3,1fr);margin:16px 18px 0;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:11px 0}
+  .st{text-align:center;border-left:1px solid var(--rule)}
+  .st:first-child{border-left:none}
+  .st b{font-family:var(--mono);font-size:21px;font-weight:700;letter-spacing:-.03em;display:block;line-height:1}
+  .st b small{font-family:var(--sans);font-size:9px;font-weight:600;color:var(--ink3);margin-left:2px;letter-spacing:0}
+  .st span{display:block;font-size:9.5px;color:var(--ink3);font-weight:700;letter-spacing:.05em;margin-top:5px}
+  .sect{flex:none;display:flex;align-items:center;gap:9px;padding:15px 18px 5px}
+  .sect b{font-size:11px;font-weight:800;letter-spacing:.05em;color:var(--ink2)}
+  .sect i{flex:1;height:1px;background:var(--rule)}
+  .sect span{font-family:var(--mono);font-size:8.5px;color:var(--ink3);letter-spacing:.04em}
+  .kv{display:flex;align-items:center;justify-content:space-between;padding:8.5px 2px;border-bottom:1px solid var(--rule);margin:0 18px}
+  .kv span{font-size:11.5px;color:var(--ink3);font-weight:600;letter-spacing:.02em}
+  .kv b{font-size:12.5px;font-weight:700;letter-spacing:-.005em}
+  .kv b.mono{font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.02em}
+  .setrow{display:flex;align-items:center;gap:11px;padding:10.5px 2px;border-bottom:1px solid var(--rule);margin:0 18px}
+  .setrow .ic{width:30px;height:30px;border-radius:9px;border:1px solid var(--rule2);display:flex;align-items:center;justify-content:center;color:var(--ink2);flex:none;background:var(--card)}
+  .setrow .ic svg{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+  .setrow .tx{flex:1;min-width:0}
+  .setrow .tx b{display:block;font-size:12.5px;font-weight:700}
+  .setrow .tx span{display:block;font-size:9.5px;color:var(--ink3);margin-top:2px;font-weight:500}
+  .setrow .val{font-size:10.5px;color:var(--ink2);font-weight:700;white-space:nowrap}
+  .setrow .chev{width:13px;height:13px;stroke:var(--ink3);fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+  .setrow.danger .tx b{color:var(--accent)}
+
+  /* ============ 06 classroom ============ */
+  .cr-filters{flex:none;margin:14px 18px 0;border:1px solid var(--rule);border-radius:14px;background:var(--card);padding:4px 12px 2px}
+  .fr{display:grid;grid-template-columns:1fr 1fr;column-gap:18px}
+  .field{padding:9px 2px 8px;border-bottom:1px solid var(--rule);display:flex;align-items:flex-end;justify-content:space-between;gap:6px;min-width:0}
+  .fr:last-child .field{border-bottom:none}
+  .field .lb{min-width:0}
+  .field em{display:block;font-style:normal;font-family:var(--mono);font-size:8px;letter-spacing:.12em;color:var(--ink3);font-weight:700}
+  .field b{display:block;font-size:13px;font-weight:800;margin-top:3px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .field svg{width:13px;height:13px;stroke:var(--ink3);fill:none;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round;flex:none;margin-bottom:3px}
+  .daybar{flex:none;display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:13px 18px 0}
+  .day{height:46px;border-radius:10px;border:1px solid var(--rule);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;background:var(--card)}
+  .day s{text-decoration:none;font-size:9.5px;font-weight:700;color:var(--ink2)}
+  .day b{font-family:var(--mono);font-size:11px;font-weight:600;color:var(--ink3)}
+  .day.on{background:var(--ink);border-color:var(--ink)}
+  .day.on s{color:var(--paper)}
+  .day.on b{color:rgba(244,239,228,.72)}
+  .cr-sec{flex:none;display:flex;align-items:center;gap:9px;margin:15px 18px 8px}
+  .cr-sec b{font-size:13.5px;font-weight:800;letter-spacing:-.01em}
+  .cr-sec i{flex:1;height:1px;background:var(--rule)}
+  .cr-sec span{font-family:var(--mono);font-size:9.5px;color:var(--ink2);font-weight:600;letter-spacing:.02em}
+  .cr-sec span em{font-style:normal;color:var(--teal);font-weight:700}
+  .rooms{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;padding:0 18px}
+  .room{border:1px solid var(--rule);border-radius:10px;background:var(--card);padding:8px 6px 7px 8px;display:flex;flex-direction:column;gap:3px}
+  .room b{font-family:var(--mono);font-size:13px;font-weight:700;letter-spacing:-.02em;line-height:1}
+  .room span{font-size:8.5px;color:var(--ink3);font-weight:600;letter-spacing:.02em}
+  .room.free{background:#E7EFE8;border-color:rgba(47,111,97,.28)}
+  .room.free b{color:#1E5249}
+  .room.free span{color:rgba(30,82,73,.62)}
+  .room.busy{background:repeating-linear-gradient(135deg,transparent 0 5px,rgba(33,29,23,.045) 5px 6px),var(--paper);border-style:dashed}
+  .room.busy b{color:var(--ink3);text-decoration:line-through;text-decoration-thickness:1.2px}
+  .room.busy span{color:var(--accent);font-weight:700}
+  .legend{flex:none;display:flex;gap:16px;margin:12px 18px 0;font-size:9.5px;color:var(--ink2);font-weight:600}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+  .legend .a{background:#E7EFE8;border:1px solid rgba(47,111,97,.4)}
+  .legend .b{background:repeating-linear-gradient(135deg,transparent 0 3px,rgba(33,29,23,.12) 3px 4px),var(--paper);border:1px dashed var(--rule2)}
+  .cr-foot{margin-top:auto;flex:none;padding:8px 18px 14px;font-size:9px;color:var(--ink3);text-align:center;letter-spacing:.02em}
+
+  /* ============ section headings ============ */
+  .sec-head{margin-top:88px}
+  .sec-head h2{font-size:34px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin:14px 0 0}
+  .sec-head .lead{margin-top:10px}
+
+  /* ============ night theme (夜间墨色) ============ */
+  .phone.night{
+    --paper:#14120E; --card:#1C1914; --ink:#EFE7D6; --ink2:#B6AB95; --ink3:#8C836F;
+    --rule:#2B261D; --rule2:#3F382B;
+    --accent:#E0674B; --accent-deep:#F08A6E; --accent-fill:#C2462E; --wash:rgba(224,103,75,.11);
+  }
+  .phone.night.picker{background:#332E24}
+  .phone.night .ghost .week-title{color:#C9BFA9}
+  .phone.night .p-indigo{--tint:#1C2530;--cink:#A9C3E4;--bar:#5E86BA}
+  .phone.night .p-terra{--tint:#2A1C17;--cink:#EBB49E;--bar:#C96A4B}
+  .phone.night .p-ochre{--tint:#282216;--cink:#E3C98A;--bar:#C49A46}
+  .phone.night .p-pine{--tint:#16241F;--cink:#A3D2C3;--bar:#4E9C86}
+  .phone.night .p-plum{--tint:#251B23;--cink:#DDB7CF;--bar:#A96F94}
+  .phone.night .p-slate{--tint:#1B222B;--cink:#B4C4D6;--bar:#6A87A6}
+  .phone.night .p-sepia{--tint:#251E16;--cink:#D9BB96;--bar:#B08A55}
+  .phone.night .p-moss{--tint:#1E2418;--cink:#BED49B;--bar:#87A85A}
+  .phone.night .tile{box-shadow:inset 2.5px 0 0 var(--bar), inset 0 0 0 1px rgba(239,231,214,.05)}
+  .phone.night .room.free{background:#15231F;border-color:rgba(78,156,134,.42)}
+  .phone.night .room.free b{color:#9ED3C2}
+  .phone.night .room.free span{color:rgba(158,211,194,.62)}
+  .phone.night .room.busy{background:repeating-linear-gradient(135deg,transparent 0 5px,rgba(239,231,214,.05) 5px 6px),var(--paper)}
+  .phone.night .legend .a{background:#15231F;border-color:rgba(78,156,134,.5)}
+  .phone.night .legend .b{background:repeating-linear-gradient(135deg,transparent 0 3px,rgba(239,231,214,.12) 3px 4px),var(--paper)}
+  .phone.night .stamp, .phone.night .seal-mini{color:#FFF3E6}
+  .phone.night .day.on b{color:rgba(20,18,14,.68)}
+  .phone.night .sheet{box-shadow:0 -18px 40px -18px rgba(0,0,0,.7)}
+  .phone.night .avatar{border-color:var(--ink2)}
+  .phone.night .avatar .cam{border-color:var(--paper)}
+
+  /* ============ tablet landscape (平板横屏 1280×800) ============ */
+  .tshot{display:flex;flex-direction:column;gap:14px;width:100%;margin-top:40px}
+  .tshot .cap{display:flex;gap:12px;align-items:baseline;padding:0 4px}
+  .tshot .cap .idx{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--accent);letter-spacing:.08em}
+  .tshot .cap b{font-size:14px;font-weight:800;letter-spacing:-.01em;white-space:nowrap}
+  .tshot .cap span{font-size:11.5px;color:var(--ink2);line-height:1.55}
+  .tablet-device{background:#191712;border-radius:34px;padding:12px;align-self:flex-start;max-width:100%;
+    box-shadow:0 2px 0 rgba(255,255,255,.14) inset, 0 40px 70px -30px rgba(20,16,10,.6), 0 10px 24px -10px rgba(20,16,10,.4)}
+  .tablet{width:1280px;height:800px;background:var(--paper);border-radius:24px;overflow:hidden;display:flex;position:relative;color:var(--ink);font-family:var(--sans)}
+
+  .rail{width:88px;flex:none;border-right:1px solid var(--rule);display:flex;flex-direction:column;align-items:center;padding:22px 0 18px;background:rgba(33,29,23,.018)}
+  .rail-seal{width:30px;height:30px;border-radius:6px;background:var(--accent-fill);color:#FDF6EC;font-family:var(--serif);font-weight:900;font-size:18px;display:flex;align-items:center;justify-content:center;box-shadow:inset 0 0 0 2px rgba(253,246,236,.35)}
+  .rail-brand{font-size:11px;font-weight:800;letter-spacing:-.01em;margin-top:7px}
+  .rail-nav{display:flex;flex-direction:column;gap:6px;margin-top:34px;width:100%;align-items:center}
+  .rtab{width:64px;height:58px;border-radius:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:9px;font-weight:700;letter-spacing:.08em;color:var(--ink3);position:relative}
+  .rtab svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .rtab.on{color:var(--accent);background:var(--card);box-shadow:inset 0 0 0 1px var(--rule)}
+  .rtab.on::before{content:"";position:absolute;left:-12px;top:14px;bottom:14px;width:3px;border-radius:0 2px 2px 0;background:var(--accent-fill)}
+  .rail-foot{margin-top:auto;display:flex;flex-direction:column;align-items:center}
+
+  .tmain{flex:1;min-width:0;display:flex;flex-direction:column;padding:20px 24px 12px 26px}
+  .thead{display:flex;align-items:flex-start;justify-content:space-between;flex:none}
+  .t-title-row{display:flex;align-items:center;gap:10px;margin-top:6px}
+  .t-week{font-size:42px;font-weight:800;letter-spacing:-.025em;line-height:1}
+  .t-title-row svg{width:18px;height:18px;stroke:var(--ink3);fill:none;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;margin-top:8px}
+  .t-dates{font-size:11.5px;color:var(--ink2);font-weight:600;margin-top:12px;letter-spacing:.02em}
+  .thead-right{display:flex;align-items:center;gap:10px;padding-top:6px}
+  .chip-btn.lg{height:32px;padding:0 12px;font-size:11.5px;gap:6px;border-radius:9px}
+  .chip-btn.lg svg{width:14px;height:14px}
+  .stamp.lg{width:46px;height:46px;font-size:16px;margin:0 0 0 4px}
+  .tmain .ticks{margin-top:12px;flex:none}
+  .t-wd-row{flex:none;display:grid;grid-template-columns:56px repeat(7,1fr);gap:6px;padding:6px 0 0;height:46px;align-items:end;border-bottom:1px solid var(--rule2);margin-bottom:5px}
+  .t-wd-row .wd-gutter{padding-bottom:7px}
+  .t-wd-row .wd{gap:1px}
+  .t-wd-row .wd b{font-size:11.5px}
+  .t-wd-row .wd .d{font-size:12.5px;width:25px;height:25px}
+  .t-grid{flex:1;min-height:0;display:grid;grid-template-columns:56px repeat(7,1fr);grid-template-rows:repeat(5,minmax(0,1fr));gap:5px 6px;padding:3px 0 2px;position:relative}
+  .t-grid .today-band{left:calc(56px + 6px);top:3px;bottom:2px;width:calc((100% - 56px - 36px) / 7);border-radius:10px}
+  .t-grid .sec{padding-left:2px}
+  .t-grid .sec b{font-size:10.5px}
+  .t-grid .sec i{font-size:8px;margin-top:3px}
+  .t-grid .cell{padding:2px;gap:4px}
+  .tile2{background:var(--tint);color:var(--cink);border-radius:8px;padding:8px 9px 7px 12px;box-shadow:inset 3px 0 0 var(--bar), inset 0 0 0 1px rgba(33,29,23,.04);
+    display:flex;flex-direction:column;gap:3px;flex:1 1 0;min-height:0;overflow:hidden}
+  .tile2 .nm{font-size:13px;font-weight:800;line-height:1.22;letter-spacing:-.02em;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+  .tile2 .row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .tile2 .tag{font-size:8.5px;font-weight:800;line-height:1;padding:2px 4px;border:1px solid currentColor;border-radius:3px;opacity:.72;letter-spacing:.04em}
+  .tile2 .meta{margin-top:auto;font-size:9.5px;font-weight:600;opacity:.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tile2 .meta .mono{font-weight:600}
+  .t-remark{flex:none;padding:6px 2px 0;display:flex;gap:8px;align-items:baseline;font-size:9.5px;color:var(--ink3)}
+  .t-remark .rm-label{flex:none;font-family:var(--mono);font-size:9px;font-weight:700;color:var(--ink2);letter-spacing:.08em;border-right:2px solid var(--accent);padding-right:6px}
+  .t-remark p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+
+  .tpanel{width:282px;flex:none;border-left:1px solid var(--rule);padding:22px 20px 16px;display:flex;flex-direction:column;background:rgba(33,29,23,.018)}
+  .today-head .overline{display:block}
+  .today-date{font-size:22px;font-weight:800;letter-spacing:-.02em;margin-top:6px}
+  .today-date span{font-size:12px;font-weight:700;color:var(--ink2);margin-left:6px;letter-spacing:.02em}
+  .agenda{margin-top:14px;display:flex;flex-direction:column}
+  .ag{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--rule)}
+  .ag .ag-time{width:42px;flex:none;display:flex;flex-direction:column;gap:1px;padding-top:1px}
+  .ag .ag-time b{font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:-.01em}
+  .ag .ag-time span{font-family:var(--mono);font-size:8.5px;color:var(--ink3)}
+  .ag .ag-body{flex:1;min-width:0}
+  .ag .ag-body b{display:block;font-size:12.5px;font-weight:800;line-height:1.3;letter-spacing:-.01em}
+  .ag .ag-body span{display:block;font-size:9.5px;color:var(--ink3);margin-top:3px;font-weight:600}
+  .ag .mini-tag{font-style:normal;font-size:8px;font-weight:800;border:1px solid currentColor;border-radius:3px;padding:1px 3px;margin-left:4px;vertical-align:1px;letter-spacing:.04em}
+  .ag .ag-tag{flex:none;font-family:var(--mono);font-size:8px;font-weight:700;letter-spacing:.04em;color:var(--ink3);border:1px solid var(--rule2);border-radius:4px;padding:2px 5px;margin-top:2px;white-space:nowrap}
+  .ag.past{opacity:.5}
+  .ag.next{background:var(--card);border:1px solid var(--rule);border-left:3px solid var(--accent-fill);border-radius:9px;padding:10px 10px 10px 11px;margin:6px 0;box-shadow:0 6px 14px -10px rgba(33,29,23,.35)}
+  .ag.next .ag-tag.hot{color:#FFF6EC;background:var(--accent-fill);border-color:var(--accent-fill)}
+  .t-rule{height:1px;background:var(--rule);margin:14px 0 12px;flex:none}
+  .today-prog .tp-h{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:8px}
+  .today-prog .tp-h b{font-size:11px;font-weight:800;letter-spacing:.04em;color:var(--ink2)}
+  .today-prog .tp-h span{font-size:9px;color:var(--ink3);letter-spacing:.04em}
+  .today-prog .ticks{margin-top:0}
+  .tp-stats{display:grid;grid-template-columns:repeat(3,1fr);margin-top:14px;border-top:1px solid var(--rule);padding-top:11px}
+  .tp-stats div{text-align:center;border-left:1px solid var(--rule)}
+  .tp-stats div:first-child{border-left:none}
+  .tp-stats b{display:block;font-family:var(--mono);font-size:19px;font-weight:700;letter-spacing:-.03em;line-height:1}
+  .tp-stats span{display:block;font-size:8.5px;color:var(--ink3);font-weight:700;letter-spacing:.04em;margin-top:4px}
+  .today-note{display:flex;gap:8px;align-items:baseline}
+  .today-note .ov{flex:none;font-family:var(--mono);font-size:8.5px;font-weight:700;color:var(--ink2);letter-spacing:.08em;border-right:2px solid var(--accent);padding-right:6px}
+  .today-note p{font-size:9px;line-height:1.65;color:var(--ink3)}
+
+  /* tablet scores */
+  .tcontent{flex:1;min-width:0;display:flex;flex-direction:column;padding:22px 30px 14px 34px}
+  .tcontent .page-head{padding:0}
+  .tcontent .page-head .overline{margin-bottom:6px}
+  .tcontent .page-title h2{font-size:42px;letter-spacing:-.025em}
+  .tcontent .sub-mono{font-size:12px;margin-top:9px}
+  .tcontent .receipt{margin:16px 0 0;padding:16px 6px 15px}
+  .tcontent .r-col{padding-left:18px}
+  .tcontent .r-col em{font-size:10px;margin-bottom:6px}
+  .tcontent .r-col b{font-size:30px}
+  .tcontent .r-col:first-child b{font-size:40px}
+  .tcontent .r-col small{font-size:10px}
+  .tcontent .filters{padding:16px 0 0}
+  .tcontent .f-tab{font-size:13px;padding-bottom:8px}
+  .tcontent .f-search{width:170px;font-size:12.5px;padding-bottom:7px}
+  .tcontent .list-head{padding:16px 0 6px}
+  .tcontent .list-head b{font-size:12px}
+  .tcontent .list-head span{font-size:10px}
+  .score-cols{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;column-gap:48px;align-content:start;overflow:hidden}
+  .tablet .row{padding:12px 0;gap:12px}
+  .tablet .row .tick{width:5px;height:30px;border-radius:2.5px}
+  .tablet .row .info b{font-size:15px}
+  .tablet .row .info span{font-size:10px;margin-top:4px;letter-spacing:.03em}
+  .tablet .row .score{font-size:25px}
+  .tablet .row .score small{font-size:10px}
+
+  @media (max-width:1400px){ .tablet-device{overflow-x:auto} }
+  @media (max-width:900px){ body{padding:28px 16px 60px} h1.title{font-size:36px} .principles{grid-template-columns:1fr 1fr} }
+</style>
+</head>
+<body>
+<div class="board">
+
+  <!-- ================= header ================= -->
+  <div class="eyebrow">hi山财 · 前端重设计提案 01 · 2026-12</div>
+  <h1 class="title"><em>纸</em>墨课表 <span style="font-weight:400;color:var(--ink3);letter-spacing:0;font-size:34px">／ Paper &amp; Ink</span></h1>
+  <p class="lead">
+    把课表当成一本<b>随身周计划手账</b>：暖纸底、墨色字，朱砂红只留给「此刻」与主操作；
+    课程是<b>分色索引纸签</b>（浅色纸底 + 左侧一道颜料墨条），时间、教室号、学分、绩点一律用<b>等宽数字</b>对齐成账目。
+    去掉玻璃折射、渐变与浮夸圆角，让排版、细线与留白本身建立秩序与辨识度。
+  </p>
+
+  <div class="principles">
+    <div class="pr"><div class="no">PRINCIPLE 01</div><b>一屏仍是整周</b><span>保留「整周固定一屏」的产品约束与信息密度；做减法的是装饰，不是信息。</span></div>
+    <div class="pr"><div class="no">PRINCIPLE 02</div><b>颜色即科目</b><span>7 种低饱和颜料色按课程稳定分配；同一门课在课表、成绩账目、桌面卡片上永远是同一色。</span></div>
+    <div class="pr"><div class="no">PRINCIPLE 03</div><b>朱砂只标「此刻」</b><span>今天列、21 周刻度尺、本周格子、主按钮才用朱砂红；其余一律墨色与纸色。</span></div>
+    <div class="pr"><div class="no">PRINCIPLE 04</div><b>数字用等宽</b><span>时间、教室号、日期、周次、学分与绩点全部 tabular mono，纵向天然对齐。</span></div>
+  </div>
+
+  <div class="tokens">
+    <div>
+      <div class="tok-label">纸与墨 · Base</div>
+      <div class="tok-group">
+        <div class="sw"><i style="background:#F4EFE4"></i><b>纸底</b><code>#F4EFE4</code></div>
+        <div class="sw"><i style="background:#FBF8F1"></i><b>纸面</b><code>#FBF8F1</code></div>
+        <div class="sw"><i style="background:#211D17"></i><b>墨</b><code>#211D17</code></div>
+        <div class="sw"><i style="background:#6E6455"></i><b>淡墨</b><code>#6E6455</code></div>
+        <div class="sw"><i style="background:#E0D6C3"></i><b>细线</b><code>#E0D6C3</code></div>
+        <div class="sw"><i style="background:#C0432C"></i><b>朱砂</b><code>#C0432C</code></div>
+      </div>
+    </div>
+    <div>
+      <div class="tok-label">课程颜料 · Course pigments（纸底 / 墨 / 条）</div>
+      <div class="tok-group">
+        <div class="sw" style="width:80px"><i style="background:#E4EAF2;box-shadow:inset 3px 0 0 #3C5D88"></i><b>靛青</b><code>#3C5D88</code></div>
+        <div class="sw" style="width:80px"><i style="background:#F4E2DA;box-shadow:inset 3px 0 0 #B54A2E"></i><b>枣红</b><code>#B54A2E</code></div>
+        <div class="sw" style="width:80px"><i style="background:#F2E7D0;box-shadow:inset 3px 0 0 #A47A2B"></i><b>赭石</b><code>#A47A2B</code></div>
+        <div class="sw" style="width:80px"><i style="background:#DEEAE2;box-shadow:inset 3px 0 0 #2F6F61"></i><b>松绿</b><code>#2F6F61</code></div>
+        <div class="sw" style="width:80px"><i style="background:#ECE0E8;box-shadow:inset 3px 0 0 #844C70"></i><b>紫檀</b><code>#844C70</code></div>
+        <div class="sw" style="width:80px"><i style="background:#E0E5EC;box-shadow:inset 3px 0 0 #435A75"></i><b>墨蓝</b><code>#435A75</code></div>
+        <div class="sw" style="width:80px"><i style="background:#EFE4D5;box-shadow:inset 3px 0 0 #93703F"></i><b>茶褐</b><code>#93703F</code></div>
+        <div class="sw" style="width:80px"><i style="background:#E7EDDD;box-shadow:inset 3px 0 0 #66833F"></i><b>竹青</b><code>#66833F</code></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= gallery ================= -->
+  <div class="gallery">
+
+    <!-- ============ 01 课表 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone">
+        <div class="statusbar"><span>9:41</span>
+          <span class="sb-icons">
+            <svg width="15" height="11" viewBox="0 0 15 11"><rect x="0" y="7" width="2.6" height="4" rx=".6" fill="currentColor"/><rect x="4" y="4.8" width="2.6" height="6.2" rx=".6" fill="currentColor"/><rect x="8" y="2.5" width="2.6" height="8.5" rx=".6" fill="currentColor"/><rect x="12" y="0" width="2.6" height="11" rx=".6" fill="currentColor"/></svg>
+            <svg width="20" height="11" viewBox="0 0 20 11"><rect x=".7" y=".7" width="16" height="9.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1.1" fill="currentColor"/><rect x="18" y="3.6" width="1.6" height="3.8" rx=".8" fill="currentColor"/></svg>
+          </span>
+        </div>
+
+        <div class="tt-head">
+          <div class="brandrow">
+            <div class="brand"><span class="seal-mini">财</span><span class="brandname">hi山财</span><span class="overline">2026—2027 学年</span></div>
+            <div class="head-actions">
+              <span class="chip-btn"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>校历</span>
+              <span class="chip-btn"><svg viewBox="0 0 24 24"><path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21"/><path d="M3 21h18"/><circle cx="15" cy="12" r=".9" fill="currentColor" stroke="none"/></svg>空教室</span>
+            </div>
+          </div>
+          <div class="masthead">
+            <div>
+              <div class="week-title">第 17 周<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+              <div class="mh-sub"><span class="mono">12.14 — 12.20</span><span class="dot">·</span>共 21 周<span class="dot">·</span><span class="mono">26—27—1</span></div>
+            </div>
+            <div class="stamp">本周</div>
+          </div>
+          <div class="ticks">
+            <i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="now"></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+
+        <div class="wd-row">
+          <div class="wd-gutter">12月</div>
+          <div class="wd today"><b>一</b><span class="d today">14</span></div>
+          <div class="wd"><b>二</b><span class="d">15</span></div>
+          <div class="wd"><b>三</b><span class="d">16</span></div>
+          <div class="wd"><b>四</b><span class="d">17</span></div>
+          <div class="wd"><b>五</b><span class="d">18</span></div>
+          <div class="wd"><b>六</b><span class="d">19</span></div>
+          <div class="wd"><b>日</b><span class="d">20</span></div>
+        </div>
+
+        <div class="tt-grid">
+          <div class="today-band"></div>
+          <!-- 第一、二节 -->
+          <div class="sec"><b>一·二</b><i>08:30<br>10:00</i></div>
+          <div class="cell today"><div class="tile p-indigo"><span class="nm">高等数学A</span><span class="rm">7-120</span></div></div>
+          <div class="cell"><div class="tile p-terra"><span class="nm">概率论与数理统计</span><span class="rm">7-216</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile tight p-ochre"><span class="nm">思想道德修养与法律基础</span><span class="rm">8-310</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+
+          <!-- 第三、四节 -->
+          <div class="sec"><b>三·四</b><i>10:20<br>11:50</i></div>
+          <div class="cell today"></div>
+          <div class="cell"><div class="tile p-plum"><span class="nm">线性代数</span><span class="rm">6-430</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile p-terra"><span class="nm">概率论与数理统计</span><span class="rm">7-316</span></div></div>
+          <div class="cell"><div class="tile p-pine"><span class="nm">大学英语Ⅱ</span><span class="rm">8-112</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+
+          <!-- 第五、六节 -->
+          <div class="sec"><b>五·六</b><i>14:00<br>15:30</i></div>
+          <div class="cell today"><div class="tile p-indigo"><span class="nm">高等数学A</span><span class="tag">单周</span><span class="rm">9-208</span></div></div>
+          <div class="cell"><div class="tile p-slate"><span class="nm">程序设计基础</span><span class="rm">6-211</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile p-sepia"><span class="nm">经济法概论</span><span class="rm">6-124</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+
+          <!-- 第七、八节 -->
+          <div class="sec"><b>七·八</b><i>15:50<br>17:20</i></div>
+          <div class="cell today"><div class="tile tight p-ochre"><span class="nm">马克思主义基本原理</span><span class="rm">8-212</span></div></div>
+          <div class="cell"><div class="tile p-moss"><span class="nm">羽毛球</span><span class="rm">操场</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile tight p-ochre"><span class="nm">马克思主义基本原理</span><span class="rm">7-116</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+
+          <!-- 第九~十一节 -->
+          <div class="sec"><b>九~十一</b><i>18:40<br>21:05</i></div>
+          <div class="cell today"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+        </div>
+
+        <div class="tt-foot">
+          <div class="remark"><span class="rm-label">备注</span><p>教学安排中未排课表课程：大学生心理健康教育、创新创业基础</p></div>
+        </div>
+
+        <div class="dock">
+          <div class="tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2.2M8 16.4h5.5" stroke-width="2"/></svg>课表</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></svg>成绩</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.2C9.9 4.7 7 4.2 4 4.6v14.2c3-.4 5.9.1 8 1.5 2.1-1.4 5-1.9 8-1.5V4.6c-3-.4-5.9.1-8 1.6z"/><path d="M12 6.2v14.1"/></svg>培养</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></svg>通选</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.9 7.2-5.9s6.6 2.2 7.2 5.9"/></svg>我的</div>
+        </div>
+      </div></div>
+      <div class="cap"><span class="idx">01</span><b>课表 · 第 17 周</b><span>大周次标题 + 21 周刻度尺（朱砂标本周）+ 分色纸签课程；今天整列为极浅朱砂洗底。真实课表数据。</span></div>
+    </div>
+
+    <!-- ============ 02 周次选择 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone picker">
+        <div class="ghost">
+          <div class="brandrow">
+            <div class="brand"><span class="seal-mini">财</span><span class="brandname">hi山财</span><span class="overline">2026—2027 学年 · 第一学期</span></div>
+          </div>
+          <div class="masthead" style="margin-top:12px">
+            <div>
+              <div class="week-title">第 17 周<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+              <div class="mh-sub"><span class="mono">12.14 — 12.20</span><span class="dot">·</span>共 21 周</div>
+            </div>
+            <div class="stamp">本周</div>
+          </div>
+        </div>
+
+        <div class="sheet">
+          <div class="grab"></div>
+          <div class="sheet-h"><b>选择周次</b><span>WEEK · 30</span></div>
+
+          <div class="mode on">
+            <span class="radio"></span>
+            <div class="tx"><b>跟随本周</b><span>按开学日期自动定位当前周</span></div>
+            <span class="now">当前</span>
+          </div>
+          <div class="mode">
+            <span class="radio"></span>
+            <div class="tx"><b>全部周次</b><span>不按周过滤，显示整学期课程</span></div>
+          </div>
+
+          <div class="subline"><b>指定周次</b><i></i><span>1 — 30</span></div>
+          <div class="wgrid">
+            <div class="wn past"><b>1</b><s></s></div><div class="wn past"><b>2</b><s></s></div><div class="wn past"><b>3</b><s></s></div><div class="wn past"><b>4</b><s></s></div><div class="wn past"><b>5</b><s></s></div><div class="wn past"><b>6</b><s></s></div>
+            <div class="wn past"><b>7</b><s></s></div><div class="wn past"><b>8</b><s></s></div><div class="wn past"><b>9</b><s></s></div><div class="wn past"><b>10</b><s></s></div><div class="wn past"><b>11</b><s></s></div><div class="wn past"><b>12</b><s></s></div>
+            <div class="wn past"><b>13</b><s></s></div><div class="wn past"><b>14</b><s></s></div><div class="wn past"><b>15</b><s></s></div><div class="wn past"><b>16</b><s></s></div><div class="wn now"><b>17</b><s>本周</s></div><div class="wn"><b>18</b><s></s></div>
+            <div class="wn"><b>19</b><s></s></div><div class="wn"><b>20</b><s></s></div><div class="wn"><b>21</b><s></s></div><div class="wn"><b>22</b><s></s></div><div class="wn"><b>23</b><s></s></div><div class="wn"><b>24</b><s></s></div>
+            <div class="wn"><b>25</b><s></s></div><div class="wn"><b>26</b><s></s></div><div class="wn"><b>27</b><s></s></div><div class="wn"><b>28</b><s></s></div><div class="wn"><b>29</b><s></s></div><div class="wn"><b>30</b><s></s></div>
+          </div>
+
+          <div class="sheet-foot">
+            <div class="cur">当前：跟随本周（第 17 周）</div>
+            <div class="btn-ink">完 成</div>
+          </div>
+        </div>
+      </div></div>
+      <div class="cap"><span class="idx">02</span><b>周次选择弹层</b><span>把滚轮换成「两种模式 + 1–30 周方格」：一眼看到本周在哪、整学期剩几周；旧周淡墨，本周朱砂实心。</span></div>
+    </div>
+
+    <!-- ============ 03 成绩 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone">
+        <div class="statusbar"><span>9:42</span>
+          <span class="sb-icons">
+            <svg width="15" height="11" viewBox="0 0 15 11"><rect x="0" y="7" width="2.6" height="4" rx=".6" fill="currentColor"/><rect x="4" y="4.8" width="2.6" height="6.2" rx=".6" fill="currentColor"/><rect x="8" y="2.5" width="2.6" height="8.5" rx=".6" fill="currentColor"/><rect x="12" y="0" width="2.6" height="11" rx=".6" fill="currentColor"/></svg>
+            <svg width="20" height="11" viewBox="0 0 20 11"><rect x=".7" y=".7" width="16" height="9.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1.1" fill="currentColor"/><rect x="18" y="3.6" width="1.6" height="3.8" rx=".8" fill="currentColor"/></svg>
+          </span>
+        </div>
+        <div class="page-head">
+          <span class="overline">学业档案 · ACADEMIC RECORD</span>
+          <div class="page-title"><h2>成绩单</h2>
+            <span class="chip-btn" style="height:30px"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>全部学期</span>
+          </div>
+          <div class="sub-mono"><span>2026—2027 学年第一学期</span><span class="dot">·</span><span>11 门</span><span class="dot">·</span><span>28.5 学分</span></div>
+        </div>
+
+        <div class="receipt">
+          <div class="r-grid">
+            <div class="r-col"><em>加权绩点</em><b>3.62</b></div>
+            <div class="r-col"><em>已修学分</em><b>28.5</b></div>
+            <div class="r-col"><em>平均分</em><b>89.3</b></div>
+            <div class="r-col"><em>不及格</em><b>0</b></div>
+          </div>
+        </div>
+
+        <div class="filters">
+          <span class="f-tab on">全部</span><span class="f-tab">必修</span><span class="f-tab">选修</span><span class="f-tab">不及格</span>
+          <span class="f-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索课程</span>
+        </div>
+
+        <div class="list-head"><b>2026—2027 第一学期</b><i></i><span>11 门 · 28.5 学分</span></div>
+
+        <div class="rows">
+          <div class="row p-indigo"><span class="tick"></span><div class="info"><b>高等数学A</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">92<small>分</small></span></div>
+          <div class="row p-terra"><span class="tick"></span><div class="info"><b>概率论与数理统计</b><span>必修 · 4.0 学分 · 绩点 3.3</span></div><span class="score">88<small>分</small></span></div>
+          <div class="row p-plum"><span class="tick"></span><div class="info"><b>线性代数</b><span>必修 · 3.0 学分 · 绩点 4.3</span></div><span class="score">95<small>分</small></span></div>
+          <div class="row p-slate"><span class="tick"></span><div class="info"><b>程序设计基础</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">91<small>分</small></span></div>
+          <div class="row p-pine"><span class="tick"></span><div class="info"><b>大学英语Ⅱ</b><span>必修 · 2.0 学分 · 绩点 3.0</span></div><span class="score">84<small>分</small></span></div>
+          <div class="row p-ochre"><span class="tick"></span><div class="info"><b>习近平新时代中国特色…概论</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">93<small>分</small></span></div>
+          <div class="row p-ochre"><span class="tick"></span><div class="info"><b>毛泽东思想和中国特色…概论</b><span>必修 · 3.0 学分 · 绩点 3.7</span></div><span class="score">90<small>分</small></span></div>
+          <div class="row p-sepia"><span class="tick"></span><div class="info"><b>经济法概论</b><span>选修 · 2.0 学分 · 绩点 3.3</span></div><span class="score">86<small>分</small></span></div>
+          <div class="row p-moss"><span class="tick"></span><div class="info"><b>羽毛球</b><span>必修 · 1.0 学分 · 绩点 3.7</span></div><span class="score">89<small>分</small></span></div>
+          <div class="row p-indigo"><span class="tick"></span><div class="info"><b>会计学原理</b><span>必修 · 1.5 学分 · 绩点 4.0</span></div><span class="score">良<small></small></span></div>
+        </div>
+
+        <div class="dock">
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2.2M8 16.4h5.5" stroke-width="2"/></svg>课表</div>
+          <div class="tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></svg>成绩</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.2C9.9 4.7 7 4.2 4 4.6v14.2c3-.4 5.9.1 8 1.5 2.1-1.4 5-1.9 8-1.5V4.6c-3-.4-5.9.1-8 1.6z"/><path d="M12 6.2v14.1"/></svg>培养</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></svg>通选</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.9 7.2-5.9s6.6 2.2 7.2 5.9"/></svg>我的</div>
+        </div>
+      </div></div>
+      <div class="cap"><span class="idx">03</span><b>成绩单</b><span>收据式汇总条（加权绩点用朱砂大字）+ 逐门账目；左侧色条与课表同一门课同色。分数用等宽大字右对齐。</span></div>
+    </div>
+
+    <!-- ============ 04 校历 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone">
+        <div class="statusbar"><span>9:43</span>
+          <span class="sb-icons">
+            <svg width="15" height="11" viewBox="0 0 15 11"><rect x="0" y="7" width="2.6" height="4" rx=".6" fill="currentColor"/><rect x="4" y="4.8" width="2.6" height="6.2" rx=".6" fill="currentColor"/><rect x="8" y="2.5" width="2.6" height="8.5" rx=".6" fill="currentColor"/><rect x="12" y="0" width="2.6" height="11" rx=".6" fill="currentColor"/></svg>
+            <svg width="20" height="11" viewBox="0 0 20 11"><rect x=".7" y=".7" width="16" height="9.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1.1" fill="currentColor"/><rect x="18" y="3.6" width="1.6" height="3.8" rx=".8" fill="currentColor"/></svg>
+          </span>
+        </div>
+        <div class="cal-head">
+          <span class="sq-btn"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span>
+          <div class="cal-title"><b>校历与作息</b><span>共 21 周 · 第 1 周 08-24 起 · 至 2027-01-17</span></div>
+          <span class="refresh"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/></svg>刷新</span>
+        </div>
+
+        <div class="cal-pick">
+          <div class="sel">2026—2027 学年第一学期<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+        </div>
+
+        <div class="cal-card">
+          <div class="month"><b>2026 年 12 月</b><span>DEC · W16 — W19</span></div>
+          <div class="cal">
+            <div class="h">一</div><div class="h">二</div><div class="h">三</div><div class="h">四</div><div class="h">五</div><div class="h">六</div><div class="h">日</div>
+            <div class="d out"><span class="n">30</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">1</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">2</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">3</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">4</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">5</span><span class="w">15周</span></div>
+            <div class="d"><span class="n">6</span><span class="w">15周</span></div>
+
+            <div class="d"><span class="n">7</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">8</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">9</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">10</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">11</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">12</span><span class="w">16周</span></div>
+            <div class="d"><span class="n">13</span><span class="w">16周</span></div>
+
+            <div class="d today"><span class="n">14</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">15</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">16</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">17</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">18</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">19</span><span class="w">17周</span></div>
+            <div class="d"><span class="n">20</span><span class="w">17周</span></div>
+
+            <div class="d"><span class="n">21</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">22</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">23</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">24</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">25</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">26</span><span class="w">18周</span></div>
+            <div class="d"><span class="n">27</span><span class="w">18周</span></div>
+
+            <div class="d"><span class="n">28</span><span class="w">19周</span></div>
+            <div class="d"><span class="n">29</span><span class="w">19周</span></div>
+            <div class="d"><span class="n">30</span><span class="w">19周</span></div>
+            <div class="d"><span class="n">31</span><span class="w">19周</span></div>
+            <div class="d out"><span class="n">1</span><span class="w">19周</span></div>
+            <div class="d out"><span class="n">2</span><span class="w">19周</span></div>
+            <div class="d out"><span class="n">3</span><span class="w">19周</span></div>
+          </div>
+        </div>
+
+        <div class="sched">
+          <div class="sched-h"><b>作息时间</b><i></i><span>取自学校官网</span></div>
+          <div class="srow"><span class="l"><i>1</i><b>第一、二节</b></span><span class="r">08:30 — 10:00</span></div>
+          <div class="srow"><span class="l"><i>2</i><b>第三、四节</b></span><span class="r">10:20 — 11:50</span></div>
+          <div class="srow"><span class="l"><i>3</i><b>第五、六节</b></span><span class="r">14:00 — 15:30</span></div>
+          <div class="srow"><span class="l"><i>4</i><b>第七、八节</b></span><span class="r">15:50 — 17:20</span></div>
+          <div class="srow"><span class="l"><i>5</i><b>第九~十一节</b></span><span class="r">18:40 — 21:05</span></div>
+        </div>
+        <div class="cal-note">校历由教务系统「教学周历」生成 · 开学日期与当前周自动对齐 · 第 17 周 / 共 21 周</div>
+
+        <div class="cal-foot"><div class="btn-line">关 闭</div></div>
+      </div></div>
+      <div class="cap"><span class="idx">04</span><b>校历与作息</b><span>月历每格带「第 N 周」小注（等宽小字），今天朱砂圆点 + 浅洗底；下方直接接官方作息账目表。</span></div>
+    </div>
+
+    <!-- ============ 05 我的 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone">
+        <div class="statusbar"><span>9:44</span>
+          <span class="sb-icons">
+            <svg width="15" height="11" viewBox="0 0 15 11"><rect x="0" y="7" width="2.6" height="4" rx=".6" fill="currentColor"/><rect x="4" y="4.8" width="2.6" height="6.2" rx=".6" fill="currentColor"/><rect x="8" y="2.5" width="2.6" height="8.5" rx=".6" fill="currentColor"/><rect x="12" y="0" width="2.6" height="11" rx=".6" fill="currentColor"/></svg>
+            <svg width="20" height="11" viewBox="0 0 20 11"><rect x=".7" y=".7" width="16" height="9.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1.1" fill="currentColor"/><rect x="18" y="3.6" width="1.6" height="3.8" rx=".8" fill="currentColor"/></svg>
+          </span>
+        </div>
+        <div class="me-head">
+          <div><span class="overline" style="display:block;margin-bottom:5px">个人中心 · PROFILE</span><h2 style="font-size:31px;font-weight:800;letter-spacing:-.02em;line-height:1.05">我的</h2></div>
+          <span class="sq-btn" style="margin-top:6px"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg></span>
+        </div>
+
+        <div class="me-card">
+          <div class="avatar">林<span class="cam"><svg viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.2-1.8h6.6L16.5 7h2A1.5 1.5 0 0 1 20 8.5v9A1.5 1.5 0 0 1 18.5 19h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.2"/></svg></span></div>
+          <div class="me-id">
+            <div class="me-name"><b>林知远</b><span class="stamp-s">山财</span></div>
+            <div class="sid">202401020304</div>
+            <div class="cls">2024 级 · 金融科技 2 班</div>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="st"><b>12<small>节</small></b><span>本周课次</span></div>
+          <div class="st"><b>11<small>门</small></b><span>本学期课程</span></div>
+          <div class="st"><b>28.5<small>分</small></b><span>已修学分</span></div>
+        </div>
+
+        <div class="sect"><b>学籍信息</b><i></i><span>STUDENT</span></div>
+        <div class="kv"><span>院系</span><b>金融学院</b></div>
+        <div class="kv"><span>专业</span><b>金融科技</b></div>
+        <div class="kv"><span>班级</span><b>2024 级 金融科技 2 班</b></div>
+        <div class="kv"><span>学制 / 学历</span><b class="mono">4 年 · 本科</b></div>
+        <div class="kv" style="border-bottom:none"><span>校区</span><b>章丘校区</b></div>
+
+        <div class="sect"><b>设置</b><i></i><span>SETTINGS</span></div>
+        <div class="setrow">
+          <span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1"/></svg></span>
+          <div class="tx"><b>界面外观</b><span>纸墨浅色 · 亦可切夜间墨色</span></div>
+          <span class="val">纸墨</span>
+          <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </div>
+        <div class="setrow">
+          <span class="ic"><svg viewBox="0 0 24 24"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.6 1.6 5.8 2 6.5H4c.4-.7 2-1.9 2-6.5z"/><path d="M10 19.5a2.2 2.2 0 0 0 4 0"/></svg></span>
+          <div class="tx"><b>上课提醒</b><span>系统闹钟托管 · 提前 15 分钟</span></div>
+          <span class="val">已开启</span>
+          <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </div>
+        <div class="setrow">
+          <span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></span>
+          <div class="tx"><b>作息时间</b><span>节次起止 · 默认取自学校官网</span></div>
+          <span class="val">默认</span>
+          <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </div>
+        <div class="setrow">
+          <span class="ic"><svg viewBox="0 0 24 24"><path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21"/><path d="M3 21h18"/></svg></span>
+          <div class="tx"><b>桌面卡片</b><span>整周课表 · 卡片自行推算今天</span></div>
+          <span class="val">已添加</span>
+          <svg class="chev" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+        </div>
+        <div class="setrow danger" style="border-bottom:none">
+          <span class="ic"><svg viewBox="0 0 24 24"><path d="M10 4H6.5A1.5 1.5 0 0 0 5 5.5v13A1.5 1.5 0 0 0 6.5 20H10"/><path d="M9 12h11M16 8l4 4-4 4"/></svg></span>
+          <div class="tx"><b>退出登录</b><span>保留本地课表与编辑，仅清除会话</span></div>
+        </div>
+
+        <div style="flex:1"></div>
+        <div class="dock">
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2.2M8 16.4h5.5" stroke-width="2"/></svg>课表</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></svg>成绩</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.2C9.9 4.7 7 4.2 4 4.6v14.2c3-.4 5.9.1 8 1.5 2.1-1.4 5-1.9 8-1.5V4.6c-3-.4-5.9.1-8 1.6z"/><path d="M12 6.2v14.1"/></svg>培养</div>
+          <div class="tab"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></svg>通选</div>
+          <div class="tab active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.9 7.2-5.9s6.6 2.2 7.2 5.9"/></svg>我的</div>
+        </div>
+      </div></div>
+      <div class="cap"><span class="idx">05</span><b>我的</b><span>学籍信息做成账簿式键值行；设置项带一句说明（「保留本地课表，仅清除会话」）；学号、学分等用等宽。</span></div>
+    </div>
+
+    <!-- ============ 06 空教室 ============ -->
+    <div class="shot">
+      <div class="device"><div class="phone">
+        <div class="statusbar"><span>9:45</span>
+          <span class="sb-icons">
+            <svg width="15" height="11" viewBox="0 0 15 11"><rect x="0" y="7" width="2.6" height="4" rx=".6" fill="currentColor"/><rect x="4" y="4.8" width="2.6" height="6.2" rx=".6" fill="currentColor"/><rect x="8" y="2.5" width="2.6" height="8.5" rx=".6" fill="currentColor"/><rect x="12" y="0" width="2.6" height="11" rx=".6" fill="currentColor"/></svg>
+            <svg width="20" height="11" viewBox="0 0 20 11"><rect x=".7" y=".7" width="16" height="9.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.4" y="2.4" width="11.5" height="6.2" rx="1.1" fill="currentColor"/><rect x="18" y="3.6" width="1.6" height="3.8" rx=".8" fill="currentColor"/></svg>
+          </span>
+        </div>
+        <div class="cal-head">
+          <span class="sq-btn"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></span>
+          <div class="cal-title"><b>空教室</b><span>2026—2027 第一学期 · 第 17 周 · 星期一</span></div>
+        </div>
+
+        <div class="cr-filters">
+          <div class="fr">
+            <div class="field"><div class="lb"><em>CAMPUS</em><b>章丘校区</b></div><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="field"><div class="lb"><em>BUILDING</em><b>5 号教学楼</b></div><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+          </div>
+          <div class="fr">
+            <div class="field"><div class="lb"><em>SECTION</em><b>第五、六节 · 14:00</b></div><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+            <div class="field"><div class="lb"><em>WEEK</em><b>第 17 周</b></div><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></div>
+          </div>
+        </div>
+
+        <div class="daybar">
+          <div class="day on"><s>一</s><b>14</b></div>
+          <div class="day"><s>二</s><b>15</b></div>
+          <div class="day"><s>三</s><b>16</b></div>
+          <div class="day"><s>四</s><b>17</b></div>
+          <div class="day"><s>五</s><b>18</b></div>
+          <div class="day"><s>六</s><b>19</b></div>
+          <div class="day"><s>日</s><b>20</b></div>
+        </div>
+
+        <div class="cr-sec"><b>5 号教学楼</b><i></i><span><em>空闲 12</em> / 16 间</span></div>
+        <div class="rooms">
+          <div class="room free"><b>5-201</b><span>空闲 · 42座</span></div>
+          <div class="room busy"><b>5-202</b><span>有课</span></div>
+          <div class="room free"><b>5-203</b><span>空闲 · 42座</span></div>
+          <div class="room free"><b>5-204</b><span>空闲 · 60座</span></div>
+          <div class="room busy"><b>5-205</b><span>有课</span></div>
+          <div class="room free"><b>5-206</b><span>空闲 · 60座</span></div>
+          <div class="room free"><b>5-207</b><span>空闲 · 42座</span></div>
+          <div class="room free"><b>5-208</b><span>空闲 · 42座</span></div>
+          <div class="room free"><b>5-301</b><span>空闲 · 90座</span></div>
+          <div class="room free"><b>5-302</b><span>空闲 · 90座</span></div>
+          <div class="room busy"><b>5-303</b><span>有课</span></div>
+          <div class="room free"><b>5-304</b><span>空闲 · 60座</span></div>
+          <div class="room free"><b>5-305</b><span>空闲 · 60座</span></div>
+          <div class="room busy"><b>5-306</b><span>有课</span></div>
+          <div class="room free"><b>5-307</b><span>空闲 · 42座</span></div>
+          <div class="room free"><b>5-308</b><span>空闲 · 42座</span></div>
+        </div>
+
+        <div class="cr-sec"><b>6 号教学楼</b><i></i><span><em>空闲 3</em> / 4 间</span></div>
+        <div class="rooms">
+          <div class="room free"><b>6-101</b><span>空闲 · 120座</span></div>
+          <div class="room busy"><b>6-102</b><span>有课</span></div>
+          <div class="room free"><b>6-103</b><span>空闲 · 120座</span></div>
+          <div class="room free"><b>6-104</b><span>空闲 · 90座</span></div>
+        </div>
+
+        <div class="legend"><span><i class="a"></i>空闲（松绿纸签）</span><span><i class="b"></i>本时段有课（划线）</span></div>
+        <div class="cr-foot">周次与星期仅为客户端筛选 · 不重新请求 · 离线可查</div>
+      </div></div>
+      <div class="cap"><span class="idx">06</span><b>空教室</b><span>下划线式筛选格（校区 / 教学楼 / 节次 / 周次）+ 深色星期条；房间签格用松绿=空闲、划线虚线=有课，一眼扫完。</span></div>
+    </div>
+
+  </div><!-- /gallery -->
+
+  <!-- ================= 02 夜间墨色 ================= -->
+  <div class="sec-head" id="night">
+    <div class="eyebrow">02 · 夜间墨色 · NIGHT INK</div>
+    <h2>同一套纸墨，入夜换成「墨纸」</h2>
+    <p class="lead">
+      不是把白底压黑，而是把纸换成<b>墨色宣纸</b>：暖炭底 <code style="font-family:var(--mono);font-size:13px">#14120E</code>、骨白字 <code style="font-family:var(--mono);font-size:13px">#EFE7D6</code>、细线退到 <code style="font-family:var(--mono);font-size:13px">#2B261D</code>。
+      朱砂提亮到 <code style="font-family:var(--mono);font-size:13px">#E0674B</code> 只做<b>文字 / 描边 / 细条</b>；实心色块（今日圆点、本周印章、当前周格）仍用深一档的 <code style="font-family:var(--mono);font-size:13px">#C2462E</code> 托住浅字，保证对比度。
+      课程颜料同步降明度、提彩度 —— 像粉笔与矿物色落在暗纸上，而不是荧光色块。
+    </p>
+    <div class="tokens" style="margin-top:24px">
+      <div>
+        <div class="tok-label">墨与字 · Night base</div>
+        <div class="tok-group">
+          <div class="sw"><i style="background:#14120E"></i><b>墨纸底</b><code>#14120E</code></div>
+          <div class="sw"><i style="background:#1C1914"></i><b>墨纸面</b><code>#1C1914</code></div>
+          <div class="sw"><i style="background:#EFE7D6"></i><b>骨白字</b><code>#EFE7D6</code></div>
+          <div class="sw"><i style="background:#B6AB95"></i><b>淡墨</b><code>#B6AB95</code></div>
+          <div class="sw"><i style="background:#2B261D"></i><b>细线</b><code>#2B261D</code></div>
+          <div class="sw"><i style="background:#E0674B"></i><b>朱砂亮</b><code>#E0674B</code></div>
+          <div class="sw"><i style="background:#C2462E"></i><b>朱砂实心</b><code>#C2462E</code></div>
+        </div>
+      </div>
+      <div>
+        <div class="tok-label">夜间课程颜料 · Night pigments（暗底 / 粉笔字 / 条）</div>
+        <div class="tok-group">
+          <div class="sw" style="width:80px"><i style="background:#1C2530;box-shadow:inset 3px 0 0 #5E86BA"></i><b>靛青</b><code>#5E86BA</code></div>
+          <div class="sw" style="width:80px"><i style="background:#2A1C17;box-shadow:inset 3px 0 0 #C96A4B"></i><b>枣红</b><code>#C96A4B</code></div>
+          <div class="sw" style="width:80px"><i style="background:#282216;box-shadow:inset 3px 0 0 #C49A46"></i><b>赭石</b><code>#C49A46</code></div>
+          <div class="sw" style="width:80px"><i style="background:#16241F;box-shadow:inset 3px 0 0 #4E9C86"></i><b>松绿</b><code>#4E9C86</code></div>
+          <div class="sw" style="width:80px"><i style="background:#251B23;box-shadow:inset 3px 0 0 #A96F94"></i><b>紫檀</b><code>#A96F94</code></div>
+          <div class="sw" style="width:80px"><i style="background:#1B222B;box-shadow:inset 3px 0 0 #6A87A6"></i><b>墨蓝</b><code>#6A87A6</code></div>
+          <div class="sw" style="width:80px"><i style="background:#251E16;box-shadow:inset 3px 0 0 #B08A55"></i><b>茶褐</b><code>#B08A55</code></div>
+          <div class="sw" style="width:80px"><i style="background:#1E2418;box-shadow:inset 3px 0 0 #87A85A"></i><b>竹青</b><code>#87A85A</code></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 6 张夜景稿由脚本克隆第一组屏幕并加 .night 类得到，保证两套主题结构 100% 同步 -->
+  <div class="gallery" id="night-gallery"></div>
+  <script>
+  (function () {
+    var gallery = document.getElementById('night-gallery');
+    var first = document.querySelector('.gallery');
+    if (!gallery || !first) return;
+    Array.prototype.forEach.call(first.children, function (shot, i) {
+      if (!shot.classList || !shot.classList.contains('shot')) return;
+      var clone = shot.cloneNode(true);
+      Array.prototype.forEach.call(clone.querySelectorAll('.phone'), function (p) {
+        p.classList.add('night');
+      });
+      var idx = clone.querySelector('.cap .idx');
+      if (idx) idx.textContent = 'N0' + (i + 1);
+      var t = clone.querySelector('.cap b');
+      if (t) t.textContent = '夜间 · ' + t.textContent;
+      gallery.appendChild(clone);
+    });
+  })();
+  </script>
+
+  <!-- ================= 03 平板横屏 ================= -->
+  <div class="sec-head" id="tablet">
+    <div class="eyebrow">03 · 平板横屏 · TABLET LANDSCAPE · 1280 × 800</div>
+    <h2>底部 dock 收进左侧导航轨，宽度还给信息</h2>
+    <p class="lead">
+      横屏不再是把手机界面拉宽：底部 5 个标签改成 <b>88px 左侧墨线导航轨</b>（当前项有朱砂标线与纸面底）。
+      课表页变成三栏 —— 导航轨 / 整周网格 / <b>「今日」时间线侧栏</b>（已上完 · 下一节 · 待上 + 21 周进度）。
+      课格够宽后，一格里能同时放下<b>课名、教师、教室与单双周</b>，长课名不再省略。夜间墨色 token 同样适用于平板。
+    </p>
+  </div>
+
+  <div class="tshot">
+    <div class="tablet-device"><div class="tablet">
+      <!-- rail -->
+      <aside class="rail">
+        <div class="rail-seal">财</div>
+        <div class="rail-brand">hi山财</div>
+        <nav class="rail-nav">
+          <div class="rtab on"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2.2M8 16.4h5.5" stroke-width="2"/></svg>课表</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></svg>成绩</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><path d="M12 6.2C9.9 4.7 7 4.2 4 4.6v14.2c3-.4 5.9.1 8 1.5 2.1-1.4 5-1.9 8-1.5V4.6c-3-.4-5.9.1-8 1.6z"/><path d="M12 6.2v14.1"/></svg>培养</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></svg>通选</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.9 7.2-5.9s6.6 2.2 7.2 5.9"/></svg>我的</div>
+        </nav>
+        <div class="rail-foot"><div class="rtab"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>设置</div></div>
+      </aside>
+
+      <!-- main -->
+      <main class="tmain">
+        <header class="thead">
+          <div>
+            <span class="overline">2026—2027 学年 · 第一学期</span>
+            <div class="t-title-row"><span class="t-week">第 17 周</span><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><span class="t-dates mono">12.14 — 12.20 · 共 21 周</span></div>
+          </div>
+          <div class="thead-right">
+            <span class="chip-btn lg"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.2"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/></svg>校历</span>
+            <span class="chip-btn lg"><svg viewBox="0 0 24 24"><path d="M5 21V4.5A1.5 1.5 0 0 1 6.5 3h11A1.5 1.5 0 0 1 19 4.5V21"/><path d="M3 21h18"/><circle cx="15" cy="12" r=".9" fill="currentColor" stroke="none"/></svg>空教室</span>
+            <div class="stamp lg">本周</div>
+          </div>
+        </header>
+        <div class="ticks"><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="now"></i><i></i><i></i><i></i><i></i></div>
+        <div class="t-wd-row">
+          <div class="wd-gutter">12月</div>
+          <div class="wd today"><b>一</b><span class="d today">14</span></div>
+          <div class="wd"><b>二</b><span class="d">15</span></div>
+          <div class="wd"><b>三</b><span class="d">16</span></div>
+          <div class="wd"><b>四</b><span class="d">17</span></div>
+          <div class="wd"><b>五</b><span class="d">18</span></div>
+          <div class="wd"><b>六</b><span class="d">19</span></div>
+          <div class="wd"><b>日</b><span class="d">20</span></div>
+        </div>
+        <div class="t-grid">
+          <div class="today-band"></div>
+          <!-- 第一、二节 -->
+          <div class="sec"><b>一·二</b><i>08:30<br>10:00</i></div>
+          <div class="cell"><div class="tile2 p-indigo"><span class="nm">高等数学A</span><span class="meta">陈砚 · <span class="mono">7-120</span></span></div></div>
+          <div class="cell"><div class="tile2 p-terra"><span class="nm">概率论与数理统计</span><span class="meta">苏禾 · <span class="mono">7-216</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile2 p-ochre"><span class="nm">思想道德修养与法律基础</span><span class="meta">顾南 · <span class="mono">8-310</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <!-- 第三、四节 -->
+          <div class="sec"><b>三·四</b><i>10:20<br>11:50</i></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile2 p-plum"><span class="nm">线性代数</span><span class="meta">许清 · <span class="mono">6-430</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile2 p-terra"><span class="nm">概率论与数理统计</span><span class="meta">苏禾 · <span class="mono">7-316</span></span></div></div>
+          <div class="cell"><div class="tile2 p-pine"><span class="nm">大学英语Ⅱ</span><span class="meta">沈岚 · <span class="mono">8-112</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <!-- 第五、六节 -->
+          <div class="sec"><b>五·六</b><i>14:00<br>15:30</i></div>
+          <div class="cell"><div class="tile2 p-indigo"><div class="row"><span class="nm" style="display:inline">高等数学A</span><span class="tag">单周</span></div><span class="meta">陈砚 · <span class="mono">9-208</span></span></div></div>
+          <div class="cell"><div class="tile2 p-slate"><span class="nm">程序设计基础</span><span class="meta">闻溪 · <span class="mono">6-211</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile2 p-sepia"><span class="nm">经济法概论</span><span class="meta">程野 · <span class="mono">6-124</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <!-- 第七、八节 -->
+          <div class="sec"><b>七·八</b><i>15:50<br>17:20</i></div>
+          <div class="cell"><div class="tile2 p-ochre"><span class="nm">马克思主义基本原理</span><span class="meta">白榆 · <span class="mono">8-212</span></span></div></div>
+          <div class="cell"><div class="tile2 p-moss"><span class="nm">羽毛球</span><span class="meta">陆遥 · 操场</span></div></div>
+          <div class="cell"></div>
+          <div class="cell"><div class="tile2 p-ochre"><span class="nm">马克思主义基本原理</span><span class="meta">白榆 · <span class="mono">7-116</span></span></div></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <div class="cell"></div>
+          <!-- 第九~十一节 -->
+          <div class="sec"><b>九~十一</b><i>18:40<br>21:05</i></div>
+          <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+        </div>
+        <div class="t-remark"><span class="rm-label">备注</span><p>教学安排中未排课表课程：大学生心理健康教育、创新创业基础</p></div>
+      </main>
+
+      <!-- today side panel -->
+      <aside class="tpanel">
+        <div class="today-head">
+          <span class="overline">TODAY · 今日</span>
+          <div class="today-date">12 月 14 日<span>星期一 · 第 17 周</span></div>
+        </div>
+        <div class="agenda">
+          <div class="ag past">
+            <div class="ag-time"><b>08:30</b><span>10:00</span></div>
+            <div class="ag-body"><b>高等数学A</b><span>7-120 · 章丘 · 陈砚</span></div>
+            <span class="ag-tag">已上完</span>
+          </div>
+          <div class="ag next">
+            <div class="ag-time"><b>14:00</b><span>15:30</span></div>
+            <div class="ag-body"><b>高等数学A<i class="mini-tag">单周</i></b><span>9-208 · 章丘 · 陈砚</span></div>
+            <span class="ag-tag hot">下一节</span>
+          </div>
+          <div class="ag">
+            <div class="ag-time"><b>15:50</b><span>17:20</span></div>
+            <div class="ag-body"><b>马克思主义基本原理</b><span>8-212 · 章丘 · 白榆</span></div>
+            <span class="ag-tag">待上</span>
+          </div>
+        </div>
+        <div class="t-rule"></div>
+        <div class="today-prog">
+          <div class="tp-h"><b>学期进度</b><span class="mono">第 17 / 21 周</span></div>
+          <div class="ticks"><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="past"></i><i class="now"></i><i></i><i></i><i></i><i></i></div>
+          <div class="tp-stats">
+            <div><b>12</b><span>本周课次</span></div>
+            <div><b>11</b><span>本学期课程</span></div>
+            <div><b>28.5</b><span>已修学分</span></div>
+          </div>
+        </div>
+        <div class="t-rule"></div>
+        <div class="today-note"><span class="ov">备注</span><p>教学安排中未排课表课程：大学生心理健康教育、创新创业基础</p></div>
+      </aside>
+    </div></div>
+    <div class="cap" style="max-width:1280px"><span class="idx">T1</span><b>平板横屏 · 课表（1280 × 800）</b><span>左轨导航 + 三栏课表 + 「今日」时间线侧栏；课格加宽后显示课名、教师、教室、单双周，长课名完整体现。</span></div>
+  </div>
+
+  <div class="tshot">
+    <div class="tablet-device"><div class="tablet">
+      <!-- rail -->
+      <aside class="rail">
+        <div class="rail-seal">财</div>
+        <div class="rail-brand">hi山财</div>
+        <nav class="rail-nav">
+          <div class="rtab"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="M8 13h2.2M8 16.4h5.5" stroke-width="2"/></svg>课表</div>
+          <div class="rtab on"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20v-7M12 20V5M17 20v-10"/></svg>成绩</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><path d="M12 6.2C9.9 4.7 7 4.2 4 4.6v14.2c3-.4 5.9.1 8 1.5 2.1-1.4 5-1.9 8-1.5V4.6c-3-.4-5.9.1-8 1.6z"/><path d="M12 6.2v14.1"/></svg>培养</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="4" width="6.6" height="6.6" rx="1.6"/><rect x="4" y="13.4" width="6.6" height="6.6" rx="1.6"/><rect x="13.4" y="13.4" width="6.6" height="6.6" rx="1.6"/></svg>通选</div>
+          <div class="rtab"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 20c.6-3.7 3.5-5.9 7.2-5.9s6.6 2.2 7.2 5.9"/></svg>我的</div>
+        </nav>
+        <div class="rail-foot"><div class="rtab"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>设置</div></div>
+      </aside>
+
+      <div class="tcontent">
+        <div class="page-head">
+          <span class="overline">学业档案 · ACADEMIC RECORD</span>
+          <div class="page-title"><h2>成绩单</h2>
+            <span class="chip-btn lg"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>全部学期</span>
+          </div>
+          <div class="sub-mono"><span>2026—2027 学年第一学期</span><span class="dot">·</span><span>11 门</span><span class="dot">·</span><span>28.5 学分</span></div>
+        </div>
+        <div class="receipt">
+          <div class="r-grid">
+            <div class="r-col"><em>加权绩点</em><b>3.62</b></div>
+            <div class="r-col"><em>已修学分</em><b>28.5</b></div>
+            <div class="r-col"><em>平均分</em><b>89.3</b></div>
+            <div class="r-col"><em>不及格</em><b>0</b></div>
+          </div>
+        </div>
+        <div class="filters">
+          <span class="f-tab on">全部</span><span class="f-tab">必修</span><span class="f-tab">选修</span><span class="f-tab">不及格</span>
+          <span class="f-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索课程</span>
+        </div>
+        <div class="list-head"><b>2026—2027 第一学期</b><i></i><span>11 门 · 28.5 学分</span></div>
+        <div class="score-cols">
+          <div>
+            <div class="row p-indigo"><span class="tick"></span><div class="info"><b>高等数学A</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">92<small>分</small></span></div>
+            <div class="row p-terra"><span class="tick"></span><div class="info"><b>概率论与数理统计</b><span>必修 · 4.0 学分 · 绩点 3.3</span></div><span class="score">88<small>分</small></span></div>
+            <div class="row p-plum"><span class="tick"></span><div class="info"><b>线性代数</b><span>必修 · 3.0 学分 · 绩点 4.3</span></div><span class="score">95<small>分</small></span></div>
+            <div class="row p-slate"><span class="tick"></span><div class="info"><b>程序设计基础</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">91<small>分</small></span></div>
+            <div class="row p-pine"><span class="tick"></span><div class="info"><b>大学英语Ⅱ</b><span>必修 · 2.0 学分 · 绩点 3.0</span></div><span class="score">84<small>分</small></span></div>
+          </div>
+          <div>
+            <div class="row p-ochre"><span class="tick"></span><div class="info"><b>思想道德修养与法律基础</b><span>必修 · 3.0 学分 · 绩点 4.0</span></div><span class="score">93<small>分</small></span></div>
+            <div class="row p-ochre"><span class="tick"></span><div class="info"><b>马克思主义基本原理</b><span>必修 · 3.0 学分 · 绩点 3.7</span></div><span class="score">90<small>分</small></span></div>
+            <div class="row p-sepia"><span class="tick"></span><div class="info"><b>经济法概论</b><span>选修 · 2.0 学分 · 绩点 3.3</span></div><span class="score">86<small>分</small></span></div>
+            <div class="row p-moss"><span class="tick"></span><div class="info"><b>羽毛球</b><span>必修 · 1.0 学分 · 绩点 3.7</span></div><span class="score">89<small>分</small></span></div>
+            <div class="row p-indigo"><span class="tick"></span><div class="info"><b>会计学原理</b><span>必修 · 1.5 学分 · 绩点 4.0</span></div><span class="score">良</span></div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+    <div class="cap" style="max-width:1280px"><span class="idx">T2</span><b>平板横屏 · 成绩单（1280 × 800）</b><span>同一左轨；汇总收据放大后横贯整行，课程账目改为两列并排 —— 10 门课一屏看完，长课名完整显示。</span></div>
+  </div>
+
+  <div style="margin-top:56px;padding-top:20px;border-top:1px solid rgba(33,29,23,.18);display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap">
+    <span class="eyebrow" style="letter-spacing:.16em">设计稿 · 仅视觉提案 · 未改动应用代码 · 课表为真实数据，成绩为示例数据 · 01 浅色 6 屏 / 02 夜间墨色 6 屏 / 03 平板横屏 2 屏</span>
+    <span style="font-family:var(--mono);font-size:10px;color:var(--ink2);letter-spacing:.08em">hi山财 · Paper &amp; Ink · 01 / 01</span>
+  </div>
+</div>
+</body>
+</html>

@@ -1,9 +1,10 @@
 /// 培养方案页
 ///
 /// 三部分：
-///   1. 培养目标（文字说明，表格给不出）；
+///   1. 课程概览（门数 / 总学分 / 总学时）；
 ///   2. 课程设置总表（按体系分组）；
 ///   3. PDF 附件的**下载**入口（若有附件）。
+/// 注：教务页面的「培养目标」文字说明块已按用户要求从界面移除。
 ///
 /// ===== 为什么不做内嵌预览 =====
 /// 早先这一页内嵌了 PDF 预览（pdfrx / PDFium）。那条路在本项目里反复出问题：
@@ -129,7 +130,7 @@ class _PlanPageState extends State<PlanPage> {
     // 有缓存内容就直接渲染，刷新与错误都在列表内部消化 ——
     // 整屏替换会把用户已经在看的内容清掉，而培养方案是**基本不变**的数据，
     // 加载失败把整页变空没有任何道理。
-    if (d != null && !(d.courses.isEmpty && d.introParagraphs.isEmpty)) {
+    if (d != null && d.courses.isNotEmpty) {
       return Stack(
         children: <Widget>[
           Positioned.fill(
@@ -183,9 +184,6 @@ class _PlanPageState extends State<PlanPage> {
               _staleBanner(),
               const SizedBox(height: Gaps.m),
             ],
-            if (d.introParagraphs.isNotEmpty || d.detailParagraphs.isNotEmpty)
-              _introCard(d),
-            const SizedBox(height: Gaps.m),
             _summaryCard(d),
             if (d.pdfPath.isNotEmpty) ...<Widget>[
               const SizedBox(height: Gaps.m),
@@ -239,35 +237,6 @@ class _PlanPageState extends State<PlanPage> {
       child: Text(
         _error,
         style: TextStyle(fontSize: 12, color: context.textSecondary),
-      ),
-    );
-  }
-
-  Widget _introCard(PlanDetail d) {
-    return SectionCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text('培养目标',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: context.textPrimary,
-              )),
-          const SizedBox(height: 8),
-          for (final String p in <String>[...d.introParagraphs, ...d.detailParagraphs])
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                p,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.6,
-                  color: context.textSecondary,
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }

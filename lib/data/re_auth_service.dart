@@ -16,6 +16,7 @@ library;
 import 'package:flutter/foundation.dart';
 
 import '../common/result.dart';
+import '../crypto/qz_encoder.dart';
 import '../network/qz_api.dart';
 import 'app_state.dart';
 import 'captcha_model.dart';
@@ -85,7 +86,8 @@ enum AuthRecovery {
 }
 
 class ReAuthService {
-  static bool _autoLoginInFlight = false;
+  static QzApi? _autoLoginSession;
+  static QzApi? _renewSession;
 
   /// **一次性**的用户意图标记。
   ///
@@ -144,8 +146,11 @@ class ReAuthService {
   static void clearPending() => AppState.instance.clearReauthPending();
 
   static Future<bool> refreshCredentialFlag() async {
+    final AppState app = AppState.instance;
+    final QzApi session = app.api;
     final bool has = await CredentialStore.exists();
-    AppState.instance.hasCredential = has;
+    if (!app.isCurrentSession(session)) return false;
+    app.hasCredential = has;
     return has;
   }
 
@@ -159,25 +164,36 @@ class ReAuthService {
   ///
   /// @param allowRetry 是否允许在刚失败过之后再次尝试（主动路径传 true）
   /// @param attempts   验证码识别+提交的次数上限。
-  ///   默认 3 而不是 1：单次成功率实测约 92%。三次把失败率降到约 0.05%，
-  ///   也就是「几乎不会让用户看到登录框」—— 这正是产品要求的
-  ///   「不需要有任何感知」。上限保持很小以控制登录请求频率
-  ///   （只在用户主动操作时才轮到 3 次，无人值守路径仍只用 1 次）。
+  ///   不传时按路径取默认值：**主动操作 3 次，无人值守只用 1 次**。
+  ///   单次成功率实测约 92%：用户主动点重试时给 3 次，把失败率压到约 0.05%；
+  ///   而启动/页面自动加载这类无人值守路径只应提交 1 次，避免把账号
+  ///   打到临时锁定（早先签名写死默认 3，无人值守也连打 3 次，
+  ///   与注释/文档承诺相反）。
   static Future<bool> renewSilently({
     bool allowRetry = false,
-    int attempts = 3,
+    int? attempts,
   }) {
+    final int maxAttempts = attempts ?? (allowRetry ? 3 : 1);
+    if (!AppState.instance.loggedIn || AppState.instance.loggingOut) {
+      return Future<bool>.value(false);
+    }
     // 并发合并：同一时刻只跑一轮续期，所有调用者共享同一个结果。
     // 这里返回的是**同一个 Future**，而不是「后到者立即失败」。
+    final QzApi session = AppState.instance.api;
     final Future<bool>? running = _renewInFlight;
-    if (running != null) {
+    if (running != null && identical(_renewSession, session)) {
       debugPrint('[reauth] join in-flight renewal');
       return running;
     }
-    final Future<bool> f = _renew(allowRetry: allowRetry, attempts: attempts);
+    final Future<bool> f =
+        _renew(allowRetry: allowRetry, attempts: maxAttempts);
     _renewInFlight = f;
+    _renewSession = session;
     return f.whenComplete(() {
-      _renewInFlight = null;
+      if (identical(_renewInFlight, f)) {
+        _renewInFlight = null;
+        _renewSession = null;
+      }
     });
   }
 
@@ -205,14 +221,19 @@ class ReAuthService {
   /// 跑一轮「取图 + 识别 + 提交」—— 于是一次启动连打两轮登录请求。
   /// 这里把失败时刻记上，让后续的静默续期按间隔自动跳过。
   static Future<bool> autoLoginAtStartup({int attempts = 2}) async {
+    final QzApi session = AppState.instance.api;
     final Future<bool>? running = _renewInFlight;
-    if (running != null) {
+    if (running != null && identical(_renewSession, session)) {
       return running;
     }
     final Future<bool> f = _autoLoginAtStartup(attempts);
     _renewInFlight = f;
+    _renewSession = session;
     return f.whenComplete(() {
-      _renewInFlight = null;
+      if (identical(_renewInFlight, f)) {
+        _renewInFlight = null;
+        _renewSession = null;
+      }
     });
   }
 
@@ -238,12 +259,20 @@ class ReAuthService {
     required bool allowRetry,
     required int attempts,
   }) async {
-    if (!AppState.instance.loggedIn) {
+    final QzApi session = AppState.instance.api;
+    final String originalAccount = AppState.instance.account;
+    bool current() =>
+        AppState.instance.isCurrentSession(session) &&
+        AppState.instance.account == originalAccount;
+    if (!AppState.instance.loggedIn || !current()) {
       return false;
     }
     // 1) 先探测会话。还活着就什么都不做 —— 避免无谓的登录请求。
     final SessionProbe probe = await AppState.instance.probeSession();
-    debugPrint('[reauth] probe alive=${probe.alive} netErr=${probe.networkError}');
+    if (!current()) return false;
+    debugPrint(
+      '[reauth] probe alive=${probe.alive} netErr=${probe.networkError}',
+    );
     if (probe.networkError) {
       // 判断不了（网络问题）→ 保持原状，绝不因此登出或弹窗
       return false;
@@ -254,7 +283,10 @@ class ReAuthService {
 
     // 2) 确实失效：需要已保存的凭据才能续期
     final Credential? cred = await CredentialStore.load();
-    if (cred == null || cred.password.isEmpty) {
+    if (!current() ||
+        cred == null ||
+        cred.password.isEmpty ||
+        cred.account != originalAccount) {
       return false;
     }
 
@@ -272,6 +304,7 @@ class ReAuthService {
     final AutoLoginOutcome out = await autoLoginWithRetry(
       attempts < 1 ? 1 : attempts,
     );
+    if (!current()) return false;
     if (out.ok) {
       _lastSilentFailAt = 0;
       return true;
@@ -294,15 +327,21 @@ class ReAuthService {
   static Future<AuthRecovery> recoverIfExpired(
     Object e, {
     bool interactive = false,
+    bool Function()? isCurrent,
   }) async {
     if (!AppError.isAuthExpired(e)) {
       return AuthRecovery.none;
     }
     // 只有用户主动发起时才允许绕过「刚失败过」的间隔限制：
     // 自动路径必须受限，否则一次启动内会连打两次登录请求。
-    if (await renewSilently(allowRetry: interactive)) {
-      return AuthRecovery.renewed;
+    final AppState app = AppState.instance;
+    final QzApi session = app.api;
+    if (!app.loggedIn || isCurrent?.call() == false) return AuthRecovery.none;
+    final bool renewed = await renewSilently(allowRetry: interactive);
+    if (!app.isCurrentSession(session) || isCurrent?.call() == false) {
+      return AuthRecovery.none;
     }
+    if (renewed) return AuthRecovery.renewed;
     if (!interactive) {
       return AuthRecovery.deferred;
     }
@@ -319,9 +358,18 @@ class ReAuthService {
     Object e,
     void Function(String message) setError, {
     bool interactive = false,
+    bool Function()? isCurrent,
   }) async {
-    final AuthRecovery r =
-        await recoverIfExpired(e, interactive: interactive);
+    final AppState app = AppState.instance;
+    final QzApi session = app.api;
+    final AuthRecovery r = await recoverIfExpired(
+      e,
+      interactive: interactive,
+      isCurrent: isCurrent,
+    );
+    if (!app.isCurrentSession(session) || isCurrent?.call() == false) {
+      return false;
+    }
     if (r == AuthRecovery.renewed) {
       return true;
     }
@@ -337,9 +385,11 @@ class ReAuthService {
   }
 
   /// 拉一张验证码
-  static Future<CaptchaImage?> fetchCaptchaImage() async {
+  static Future<CaptchaImage?> fetchCaptchaImage({QzApi? session}) async {
     try {
-      final Uint8List buf = await AppState.instance.api.fetchCaptcha();
+      final QzApi client = session ?? AppState.instance.api;
+      final Uint8List buf = await client.fetchCaptcha();
+      if (!AppState.instance.isCurrentSession(client)) return null;
       if (buf.isEmpty) {
         return null;
       }
@@ -353,11 +403,21 @@ class ReAuthService {
   static Future<AutoLoginOutcome> loginWith(
     String account,
     String password,
-    String captcha,
-  ) async {
+    String captcha, {
+    QzApi? session,
+    bool? rememberPassword,
+  }) async {
+    final AppState app = AppState.instance;
+    final QzApi client = session ?? app.api;
     try {
-      final LoginResult res =
-          await AppState.instance.api.login(account, password, captcha);
+      if (!app.isCurrentSession(client) ||
+          (app.loggedIn && app.account != account)) {
+        return AutoLoginOutcome(ok: false, reason: '请使用当前账号重新验证');
+      }
+      final LoginResult res = await client.login(account, password, captcha);
+      if (!app.isCurrentSession(client)) {
+        return AutoLoginOutcome(ok: false, reason: '会话已结束');
+      }
       if (!res.success) {
         return AutoLoginOutcome(
           ok: false,
@@ -366,14 +426,25 @@ class ReAuthService {
           failKind: res.kind,
         );
       }
-      clearPending();
-      await AppState.instance.onLoggedIn(account);
-      return AutoLoginOutcome(ok: true, triedCaptcha: captcha);
+      final bool committed = await app.onLoggedIn(
+        account,
+        session: client,
+        password: password,
+        rememberPassword: rememberPassword,
+      );
+      return committed
+          ? AutoLoginOutcome(ok: true, triedCaptcha: captcha)
+          : AutoLoginOutcome(ok: false, reason: '会话已结束');
     } catch (e) {
+      // 给用户看的文案走统一 describe（AppError 只取用户文案，绝不带 detail）：
+      // detail 里可能含带 `ticket=` 的完整跳转 URL，早先直接 e.toString()
+      // 会把短时有效的 SSO ticket 显示到重登弹窗上。
+      // 再兜一层 maskTicket，确保任何漏网的 ticket 都被隐去。
+      final String reason = QzEncoder.maskTicket(AppError.describe(e));
       // 网络/未知异常归为不可重试，避免把网络抖动放大成连续登录提交
       return AutoLoginOutcome(
         ok: false,
-        reason: e.toString(),
+        reason: reason,
         triedCaptcha: captcha,
         failKind: LoginFailKind.unknown,
       );
@@ -384,7 +455,8 @@ class ReAuthService {
   ///
   /// @param maxAttempts 最多提交几次（交互路径给 3，静默路径给 1）
   static Future<AutoLoginOutcome> autoLoginWithRetry(int maxAttempts) async {
-    if (_autoLoginInFlight) {
+    final QzApi session = AppState.instance.api;
+    if (identical(_autoLoginSession, session)) {
       // 并发调用时不再重复发起登录：两次登录共用同一会话，
       // 后一次会把前一次的验证码作废，结果是「两次都失败」。
       return AutoLoginOutcome(
@@ -393,17 +465,24 @@ class ReAuthService {
         failKind: LoginFailKind.unknown,
       );
     }
-    _autoLoginInFlight = true;
+    _autoLoginSession = session;
     try {
       return await _doAutoLogin(maxAttempts);
     } finally {
-      _autoLoginInFlight = false;
+      if (identical(_autoLoginSession, session)) _autoLoginSession = null;
     }
   }
 
   static Future<AutoLoginOutcome> _doAutoLogin(int maxAttempts) async {
+    final QzApi session = AppState.instance.api;
+    final String originalAccount = AppState.instance.account;
     final Credential? cred = await CredentialStore.load();
-    if (cred == null || cred.account.isEmpty || cred.password.isEmpty) {
+    if (AppState.instance.loggingOut ||
+        !AppState.instance.isCurrentSession(session) ||
+        cred == null ||
+        cred.account.isEmpty ||
+        cred.password.isEmpty ||
+        (originalAccount.isNotEmpty && originalAccount != cred.account)) {
       return AutoLoginOutcome(
         ok: false,
         reason: '没有可用的已保存账号密码',
@@ -423,17 +502,25 @@ class ReAuthService {
     // 每次 attempt 都会真实提交一次登录，调用方传个 99 就成了对教务系统的
     // 暴力尝试，有把账号打到临时锁定的风险。这里不接受调用方越界。
     final int limit = clampLoginAttempts(maxAttempts);
-    AutoLoginOutcome last =
-        AutoLoginOutcome(ok: false, reason: '自动识别失败，请手动输入');
+    AutoLoginOutcome last = AutoLoginOutcome(ok: false, reason: '自动识别失败，请手动输入');
 
     for (int attempt = 1; attempt <= limit; attempt++) {
       // 取验证码：OCR 与「失败时展示」用的是同一张
-      final CaptchaImage? img = await fetchCaptchaImage();
+      if (!AppState.instance.isCurrentSession(session)) {
+        return AutoLoginOutcome(ok: false, reason: '会话已结束');
+      }
+      final CaptchaImage? img = await fetchCaptchaImage(session: session);
+      if (!AppState.instance.isCurrentSession(session)) {
+        return AutoLoginOutcome(ok: false, reason: '会话已结束');
+      }
       if (img == null) {
         return AutoLoginOutcome(ok: false, reason: '无法获取验证码，请检查网络');
       }
 
       final OcrOutcome ocr = await CaptchaModel.recognize(img.bytes);
+      if (!AppState.instance.isCurrentSession(session)) {
+        return AutoLoginOutcome(ok: false, reason: '会话已结束');
+      }
       if (!ocr.ok) {
         last = AutoLoginOutcome(
           ok: false,
@@ -446,8 +533,13 @@ class ReAuthService {
         continue;
       }
 
-      final AutoLoginOutcome res =
-          await loginWith(cred.account, cred.password, ocr.text);
+      final AutoLoginOutcome res = await loginWith(
+        cred.account,
+        cred.password,
+        ocr.text,
+        session: session,
+        rememberPassword: null,
+      );
       last = AutoLoginOutcome(
         ok: res.ok,
         reason: res.reason,
@@ -471,9 +563,7 @@ class ReAuthService {
     if (last.failKind == LoginFailKind.captcha || last.triedCaptcha.isEmpty) {
       return AutoLoginOutcome(
         ok: false,
-        reason: limit > 1
-            ? '连续 $limit 次自动识别均未通过，请手动输入'
-            : last.reason,
+        reason: limit > 1 ? '连续 $limit 次自动识别均未通过，请手动输入' : last.reason,
         triedCaptcha: last.triedCaptcha,
         captchaImage: last.captchaImage,
         attempts: last.attempts,
@@ -483,8 +573,5 @@ class ReAuthService {
   }
 
   /// 彻底退出：清会话并回登录页
-  static Future<void> giveUp() async {
-    clearPending();
-    await AppState.instance.logout();
-  }
+  static Future<void> giveUp() => AppState.instance.logout();
 }

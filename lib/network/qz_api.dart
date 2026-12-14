@@ -18,8 +18,11 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../common/constants.dart';
 import '../common/result.dart';
+import '../common/url_guard.dart';
 import '../crypto/qz_encoder.dart';
 import '../model/classroom_models.dart';
 import '../model/models.dart';
@@ -101,8 +104,10 @@ class QzApi {
   /// 必须与后续登录请求共用同一会话，验证码才有效。
   Future<Uint8List> fetchCaptcha() async {
     final String before = jar.toHeader();
-    final Uint8List buf =
-        await _client.getBinary('$kBaseOrigin$kPathCaptcha', 'image/*,*/*;q=0.8');
+    final Uint8List buf = await _client.getBinary(
+      '$kBaseOrigin$kPathCaptcha',
+      'image/*,*/*;q=0.8',
+    );
     final String after = jar.toHeader();
     if (before != after) {
       // 会话被轮换：这是正常的，但验证码与登录必须用新会话，
@@ -114,7 +119,11 @@ class QzApi {
   }
 
   /// 登录
-  Future<LoginResult> login(String account, String password, String captcha) async {
+  Future<LoginResult> login(
+    String account,
+    String password,
+    String captcha,
+  ) async {
     // 1) 会话握手
     final HttpResponse sessRes = await _client.postForm(
       '$kBaseOrigin$kPathLogonSess',
@@ -131,25 +140,36 @@ class QzApi {
     }
 
     // 2) 提交登录（不自动跟随重定向，要自己读 Location）
-    final HttpResponse res = await _client.postFormNoRedirect(
-      '$kBaseOrigin$kPathLogon',
-      <FormField>[
-        FormField('userAccount', account),
-        FormField('userPassword', password),
-        FormField('RANDOMCODE', captcha),
-        FormField('encoded', encoded),
-      ],
-    );
+    final HttpResponse res = await _client
+        .postFormNoRedirect('$kBaseOrigin$kPathLogon', <FormField>[
+          FormField('userAccount', account),
+          FormField('userPassword', password),
+          FormField('RANDOMCODE', captcha),
+          FormField('encoded', encoded),
+        ]);
 
     // 3) 判定
     final String location = res.header('location');
     if (location.isNotEmpty) {
-      final String target = _absolute(location);
-      final HttpResponse uni = await _client.get(target);
-      if (HtmlLite.isLoginPage(uni.body)) {
-        return LoginResult.fail('登录未能建立会话，请重试', LoginFailKind.session);
+      final Uri origin = Uri.parse(kBaseOrigin);
+      final String? target = _tryAbsolute(location);
+      if (target == null || !_isAllowedLoginRedirect(target, origin)) {
+        return LoginResult.fail('登录重定向地址无效，请重试', LoginFailKind.session);
       }
-      return LoginResult(true, '登录成功');
+      try {
+        final HttpResponse uni = await _client.getValidated(
+          target,
+          allowedHosts: <String>{origin.host},
+          exactAllowedHosts: true,
+          requiredScheme: origin.scheme,
+        );
+        if (HtmlLite.isLoginPage(uni.body)) {
+          return LoginResult.fail('登录未能建立会话，请重试', LoginFailKind.session);
+        }
+        return LoginResult(true, '登录成功');
+      } on BlockedUrlException {
+        return LoginResult.fail('登录重定向地址无效，请重试', LoginFailKind.session);
+      }
     }
     if (HtmlLite.isLoginPage(res.body)) {
       final String hint = _extractError(res.body);
@@ -186,8 +206,7 @@ class QzApi {
   Future<bool> _probeSession() async {
     final HttpResponse res = await _client.get('$kBaseOrigin$kPathMain');
     final String loc = res.header('location');
-    if (loc.isNotEmpty &&
-        (loc.contains('Logon') || loc.contains('logon'))) {
+    if (loc.isNotEmpty && (loc.contains('Logon') || loc.contains('logon'))) {
       return false;
     }
     if (HtmlLite.isLoginPage(res.body)) {
@@ -198,7 +217,10 @@ class QzApi {
 
   // ==================== 业务接口 ====================
 
-  Future<TimetableParseResult> getTimetable(String semester, String week) async {
+  Future<TimetableParseResult> getTimetable(
+    String semester,
+    String week,
+  ) async {
     final List<FormField> fields = <FormField>[];
     if (semester.isNotEmpty) {
       fields.add(FormField('xnxq01id', semester));
@@ -293,7 +315,8 @@ class QzApi {
     return res.body;
   }
 
-  Future<PlanDetail> getPlanDetail() async => PlanParser.parse(await getPlanHtml());
+  Future<PlanDetail> getPlanDetail() async =>
+      PlanParser.parse(await getPlanHtml());
 
   /// 通选课修读情况原文
   Future<String> getElectiveHtml() async {
@@ -317,7 +340,8 @@ class QzApi {
 
   /// 原文 → 选项。单独暴露是为了让缓存层用同一条解析路径
   /// （缓存里存的是原文，需要解析时用这个，而不是再走一遍网络方法）。
-  static ClassroomOptions parseClassroomOptions(String body) => ClassroomOptions(
+  static ClassroomOptions parseClassroomOptions(String body) =>
+      ClassroomOptions(
         ClassroomParser.parseCampuses(body),
         ClassroomParser.parseSemesters(body),
       );
@@ -338,7 +362,9 @@ class QzApi {
   /// 原文 → 教学楼选项。同样单独暴露给缓存层复用。
   static List<ChoiceItem> parseBuildings(String body) {
     final List<ChoiceItem> out = <ChoiceItem>[ChoiceItem('全部教学楼', '')];
-    final RegExp re = RegExp(r'"dm"\s*:\s*"([^"]*)"\s*,\s*"dmmc"\s*:\s*"([^"]*)"');
+    final RegExp re = RegExp(
+      r'"dm"\s*:\s*"([^"]*)"\s*,\s*"dmmc"\s*:\s*"([^"]*)"',
+    );
     for (final RegExpMatch m in re.allMatches(body)) {
       out.add(ChoiceItem(m.group(2) ?? '', m.group(1) ?? ''));
     }
@@ -361,18 +387,16 @@ class QzApi {
     int sectionRow,
   ) async {
     final List<String> codes = ClassroomFinder.sectionCodes(sectionRow);
-    final HttpResponse res = await _client.postForm(
-      '$kBaseOrigin$kPathClassroomIfr',
-      <FormField>[
-        FormField('xnxqh', semester),
-        FormField('xqid', campusId),
-        FormField('jzwid', buildingId),
-        FormField('zc1', ''),
-        FormField('zc2', ''),
-        FormField('jc1', codes[0]),
-        FormField('jc2', codes[1]),
-      ],
-    );
+    final HttpResponse res = await _client
+        .postForm('$kBaseOrigin$kPathClassroomIfr', <FormField>[
+          FormField('xnxqh', semester),
+          FormField('xqid', campusId),
+          FormField('jzwid', buildingId),
+          FormField('zc1', ''),
+          FormField('zc2', ''),
+          FormField('jc1', codes[0]),
+          FormField('jc2', codes[1]),
+        ]);
     _checkResponse(res);
     return res.body;
   }
@@ -382,10 +406,10 @@ class QzApi {
     String campusId,
     String buildingId,
     int sectionRow,
-  ) async =>
-      ClassroomParser.parseResult(
-          await getClassroomUsageHtml(semester, campusId, buildingId, sectionRow),
-          sectionRow);
+  ) async => ClassroomParser.parseResult(
+    await getClassroomUsageHtml(semester, campusId, buildingId, sectionRow),
+    sectionRow,
+  );
 
   // ==================== 内部 ====================
 
@@ -430,9 +454,10 @@ class QzApi {
   }
 
   static String _extractError(String body) {
-    final RegExpMatch? m =
-        RegExp(r'id="showMsg"[^>]*>([^<]*)<', caseSensitive: false)
-            .firstMatch(body);
+    final RegExpMatch? m = RegExp(
+      r'id="showMsg"[^>]*>([^<]*)<',
+      caseSensitive: false,
+    ).firstMatch(body);
     if (m != null) {
       final String t = HtmlLite.decode(m.group(1) ?? '').trim();
       if (t.isNotEmpty) {
@@ -445,13 +470,52 @@ class QzApi {
     return '';
   }
 
-  static String _absolute(String loc) {
-    if (loc.startsWith('http://') || loc.startsWith('https://')) {
-      return loc;
+  static String? _tryAbsolute(String loc) {
+    final String trimmed = loc.trim();
+    // Uri.parse accepts malformed percent escapes as literal path text. A
+    // Location header with one of those escapes is invalid and must not be
+    // turned into a follow-up request.
+    if (RegExp(r'%(?![0-9A-Fa-f]{2})').hasMatch(trimmed)) {
+      return null;
     }
-    if (loc.startsWith('/')) {
-      return '$kBaseOrigin$loc';
+    try {
+      return Uri.parse(kBaseOrigin).resolve(trimmed).toString();
+    } on FormatException {
+      return null;
+    } catch (_) {
+      // Location 来自服务端，任何解析异常都应被当作登录失败处理。
+      return null;
     }
-    return '$kBaseOrigin/$loc';
+  }
+
+  /// 登录的 ticket 只能继续留在学校教务入口的同一 HTTP 主机。
+  ///
+  /// 这里保留学校当前的明文 HTTP 方案，不把入口改写为 HTTPS。严格限制
+  /// 协议、主机、端口和 user-info，避免后续请求把当前会话带到外部地址。
+  @visibleForTesting
+  static bool isAllowedLoginRedirect(String location) {
+    final String? target = _tryAbsolute(location);
+    return target != null &&
+        _isAllowedLoginRedirect(target, Uri.parse(kBaseOrigin));
+  }
+
+  static bool _isAllowedLoginRedirect(String target, Uri origin) {
+    final Uri? uri = Uri.tryParse(target);
+    if (uri == null || uri.userInfo.isNotEmpty) {
+      return false;
+    }
+    final bool sameOrigin =
+        uri.scheme.toLowerCase() == origin.scheme.toLowerCase() &&
+        uri.host.toLowerCase() == origin.host.toLowerCase() &&
+        uri.port == origin.port;
+    if (!sameOrigin) {
+      return false;
+    }
+    try {
+      UrlGuard.check(target, allowedHosts: <String>{origin.host});
+      return true;
+    } on BlockedUrlException {
+      return false;
+    }
   }
 }

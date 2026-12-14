@@ -14,6 +14,8 @@
 /// （字段数从 24 掉到 15，肉眼很难发现）。
 library;
 
+import 'dart:convert';
+
 import '../model/models.dart';
 import 'html_lite.dart';
 
@@ -38,19 +40,7 @@ class ProfileParser {
     '婚否',
   ];
 
-  /// **不展示、也不缓存**的字段。
-  ///
-  /// ===== 为什么要有这个名单 =====
-  /// 学籍卡片原文里含**身份证号**、入学考号、证书号这类高敏感信息，
-  /// 而本应用把「整页原文」落盘做离线缓存 —— 若不拦掉，
-  /// 身份证号就会以明文躺在应用私有目录里（虽然沙箱隔离，但没有必要承担
-  /// 这个风险：这些字段与本应用的任何功能都无关）。
-  ///
-  /// 拦在**解析层**而不是界面层，是为了让缓存也拿不到它们：
-  /// 缓存存的是原文、展示的是解析结果，只有在这里丢掉才两边都干净。
-  ///
-  /// 用关键词匹配而不是精确标签名：服务端这类字段的措辞不统一
-  /// （实测见过「身份证编号」，别处可能叫「身份证号」「证件号码」）。
+  /// 展示和缓存共用的敏感字段过滤规则。
   static const List<String> _sensitiveKeywords = <String>[
     '身份证',
     '证件号',
@@ -62,8 +52,9 @@ class ProfileParser {
 
   /// 该字段是否属于敏感信息（命中任一关键词）
   static bool _isSensitive(String label) {
+    final String normalized = label.replaceAll(RegExp(r'\s+'), '');
     for (final String k in _sensitiveKeywords) {
-      if (label.contains(k)) {
+      if (normalized.contains(k)) {
         return true;
       }
     }
@@ -71,10 +62,12 @@ class ProfileParser {
   }
 
   static StudentProfile parse(String html) {
-    final StudentProfile p = StudentProfile();
     final HtmlTable? table = HtmlLite.findTableById(html, 'xjkpTable');
     if (table == null) {
-      return p;
+      // 找不到学籍卡片表 = 这不是一份能识别的个人信息页（页面改版 / 错误页）。
+      // 必须抛错而不是返回空档案：空档案会被 PageDataLoader 当成成功结果
+      // 写进缓存，把磁盘上原本有效的资料覆盖成「暂无个人信息」。
+      throw const FormatException('找不到学籍卡片表（xjkpTable）');
     }
 
     final List<ProfileField> raw = <ProfileField>[];
@@ -116,10 +109,39 @@ class ProfileParser {
       _pullAdjacentPairs(cells, raw);
     }
 
+    return _fromFields(raw);
+  }
+
+  static String encodeCache(StudentProfile profile) => jsonEncode(<Object>[
+    for (final ProfileSection section in profile.sections)
+      for (final ProfileField field in section.fields)
+        if (!_isSensitive(field.label)) <String>[field.label, field.value],
+  ]);
+
+  static StudentProfile decodeCache(String body) {
+    final Object? value = jsonDecode(body);
+    if (value is! List<dynamic>) {
+      throw const FormatException('Invalid profile cache');
+    }
+    final fields = <ProfileField>[];
+    for (final Object? row in value) {
+      if (row is! List<dynamic> ||
+          row.length != 2 ||
+          row[0] is! String ||
+          row[1] is! String) {
+        throw const FormatException('Invalid profile field');
+      }
+      fields.add(ProfileField(row[0] as String, row[1] as String));
+    }
+    return _fromFields(fields);
+  }
+
+  static StudentProfile _fromFields(List<ProfileField> raw) {
+    final StudentProfile p = StudentProfile();
     // 去重（保序）
     final List<ProfileField> dedup = <ProfileField>[];
     for (final ProfileField f in raw) {
-      if (f.label.isEmpty || f.value.isEmpty) {
+      if (f.label.isEmpty || f.value.isEmpty || _isSensitive(f.label)) {
         continue;
       }
       if (dedup.any((ProfileField x) => x.label == f.label)) {
@@ -139,23 +161,19 @@ class ProfileParser {
     }
 
     // 分组：基本信息 + 其他信息。
-    // 敏感字段在这里被丢弃（见 _sensitiveKeywords 的说明）——
-    // 位置刻意放在「提取姓名/学号之后、分组之前」：
-    // 万一将来把类别名加进黑名单，也不会影响姓名学号的提取。
     final List<ProfileField> basic = <ProfileField>[];
     final List<ProfileField> others = <ProfileField>[];
     for (final ProfileField f in dedup) {
-      if (_isSensitive(f.label)) {
-        continue;
-      }
       if (_basicKeys.contains(f.label)) {
         basic.add(f);
       } else {
         others.add(f);
       }
     }
-    basic.sort((ProfileField a, ProfileField b) =>
-        _basicKeys.indexOf(a.label).compareTo(_basicKeys.indexOf(b.label)));
+    basic.sort(
+      (ProfileField a, ProfileField b) =>
+          _basicKeys.indexOf(a.label).compareTo(_basicKeys.indexOf(b.label)),
+    );
 
     if (basic.isNotEmpty) {
       p.sections.add(ProfileSection('基本信息', basic));
@@ -208,8 +226,9 @@ class ProfileParser {
       String value = segs[i + 1];
       if (i + 1 < segs.length - 1) {
         // 值的尾部可能粘着下一个标签（如 `A 专业`）
-        final RegExpMatch? m =
-            RegExp(r'^(.+?)\s+([\u4e00-\u9fa5A-Za-z]{2,10})$').firstMatch(value);
+        final RegExpMatch? m = RegExp(
+          r'^(.+?)\s+([\u4e00-\u9fa5A-Za-z]{2,10})$',
+        ).firstMatch(value);
         if (m != null) {
           value = m.group(1)!;
         }

@@ -45,7 +45,8 @@ class PrefStore {
   static String getText(String key, [String def = '']) =>
       _p.getString(key) ?? def;
 
-  static Future<void> putText(String key, String value) => _p.setString(key, value);
+  static Future<void> putText(String key, String value) =>
+      _p.setString(key, value);
 
   static int getInt(String key, [int def = 0]) => _p.getInt(key) ?? def;
 
@@ -53,9 +54,9 @@ class PrefStore {
 
   static bool getBool(String key, [bool def = false]) => _p.getBool(key) ?? def;
 
-  static Future<void> putBool(String key, bool value) => _p.setBool(key, value);
+  static Future<bool> putBool(String key, bool value) => _p.setBool(key, value);
 
-  static Future<void> remove(String key) => _p.remove(key);
+  static Future<bool> remove(String key) => _p.remove(key);
 
   // ---- 会话 cookie（加密存储）----
   //
@@ -81,13 +82,8 @@ class PrefStore {
   static Future<void> clearAccount() => putText(kKeyAccount, '');
 
   // ---- 是否记住账号密码 ----
-  //
-  // 这个开关**决定密码是否写入系统密钥库**（账号无论如何都会记住，
-  // 见 login_page：账号总是 saveAccount）。默认开启，登录页的复选框
-  // 也是默认勾选态 —— 用户不主动取消就会记住。
 
-  /// 默认 true（与鸿蒙版一致：默认记住账号，方便下次登录）
-  static bool loadRemember() => getText(kKeyRemember, '1') != '0';
+  static bool loadRemember() => getText(kKeyRemember) == '1';
 
   static Future<void> saveRemember(bool remember) =>
       putText(kKeyRemember, remember ? '1' : '0');
@@ -120,8 +116,7 @@ class PrefStore {
   static Future<void> saveWeekAlignAt(int ms) => putInt(kKeyWeekAlignAt, ms);
 
   /// 「系统时间已超出周历」的自动拉取：读上次试过的日期（`yyyy-MM-dd`）
-  static String loadSemesterAutoFetchDay() =>
-      getText(kKeySemesterAutoFetchDay);
+  static String loadSemesterAutoFetchDay() => getText(kKeySemesterAutoFetchDay);
 
   static Future<void> saveSemesterAutoFetchDay(String day) =>
       putText(kKeySemesterAutoFetchDay, day);
@@ -148,7 +143,8 @@ class PrefStore {
 
   static String loadSectionTimes() => getText(kKeySectionTimes);
 
-  static Future<void> saveSectionTimes(String v) => putText(kKeySectionTimes, v);
+  static Future<void> saveSectionTimes(String v) =>
+      putText(kKeySectionTimes, v);
 
   /// 作息是否被用户手动改过（判据的说明见 [kKeySectionTimesCustom]）
   static bool loadSectionTimesCustom() =>
@@ -162,8 +158,8 @@ class PrefStore {
   /// 刻意**不删**课表文件：它按「账号+学期」分文件保存，
   /// 换回原账号时要能读回本地修改。
   static Future<void> clearAccountScoped() async {
-    await putText(kKeyCardSnapshot, '');
     await clearAccount();
+    await saveRemember(false);
     await putText(kKeyLastSemester, '');
     await putText(kKeyLastWeek, '');
     await putText(kKeyLastScoreSemester, '');

@@ -105,6 +105,7 @@ const String kKeyAccount = 'remembered_account';
 const String kKeyRemember = 'remember_account';
 const String kKeyLastSemester = 'last_semester';
 const String kKeySemesterStart = 'semester_start_monday';
+const String kKeySemesterStartTerm = 'semester_start_term';
 const String kKeyWeekAlignAt = 'week_align_at';
 const String kKeyWeekAlignValue = 'week_align_value';
 const String kKeyLastWeek = 'last_timetable_week';
@@ -116,6 +117,13 @@ const String kKeyLastWeek = 'last_timetable_week';
 /// 无法与「用户手动选了全部」区分：一旦把「默认」写成空串，
 /// 用户选过「全部」之后就再也回不到自动跟随了。
 const String kWeekAuto = 'auto';
+
+/// 周次选择的「全部」标记。
+///
+/// 早先「全部」直接存成空串，而未选择/缺省也是空串 —— 重启后
+/// `loadLastWeek()` 拿到空串一律被当成「跟随本周」，用户显式选的
+/// 「全部」被静默改掉。现在「全部」用这个非空哨兵，空串只表示「没选过」。
+const String kWeekAll = 'all';
 const String kKeyLastScoreSemester = 'last_score_semester';
 
 /// 桌面卡片数据快照
@@ -147,7 +155,6 @@ const String kKeySectionTimesCustom = 'section_times_custom';
 const String kKeyReminderOn = 'reminder_enabled';
 const String kKeyReminderAdvance = 'reminder_advance_min';
 
-
 /// 外观材质：'m3'（默认）或 'glass'。
 ///
 /// 见 theme/material_style.dart。只影响内容区的表面材质；
@@ -171,7 +178,6 @@ const String kKeyCampusImageUrls = 'campus_image_urls';
 const String kKeyCampusUpdated = 'campus_updated';
 const String kKeyCampusFetchedAt = 'campus_fetched_at';
 
-
 /// 上次「因系统时间已超出周历而自动拉取」的日期（`yyyy-MM-dd`）。
 ///
 /// 用于把这种自动拉取限制为**每天一次**：触发条件（今天晚于周历最后一周）
@@ -192,7 +198,7 @@ const String kCacheScoreList = 'score_list';
 const String kCacheScoreSemesters = 'score_semesters';
 const String kCachePlan = 'plan';
 const String kCacheElective = 'elective';
-const String kCacheProfile = 'profile';
+const String kCacheProfile = 'profile_display';
 const String kCacheClassroomOptions = 'classroom_options';
 const String kCacheClassroomBuildings = 'classroom_buildings';
 const String kCacheClassroomUsage = 'classroom_usage';

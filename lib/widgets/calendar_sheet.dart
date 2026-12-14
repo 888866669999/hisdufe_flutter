@@ -29,8 +29,6 @@ import 'package:flutter/material.dart';
 import '../data/academic_calendar.dart';
 import '../data/app_state.dart';
 import '../data/campus_calendar_service.dart';
-import '../data/card_snapshot_store.dart';
-import '../data/reminder_service.dart';
 import '../data/semester_calendar_service.dart';
 import '../data/week_service.dart';
 import '../model/models.dart';
@@ -212,6 +210,9 @@ class _CalendarSheetState extends State<_CalendarSheet> {
       setState(() => _semesters = sems);
     }
     await _loadSemester(_semester, force: true);
+    if (!mounted) {
+      return;
+    }
     await _refreshCampus();
   }
 
@@ -243,6 +244,10 @@ class _CalendarSheetState extends State<_CalendarSheet> {
     setState(() {
       _semester = v;
       _loading = true;
+      // 切学期时先清掉旧学期的周历：否则新学期加载失败（离线且无缓存）时
+      // 界面会用新学期的标题/标签去渲染旧学期的月历与校正提示。
+      _info = null;
+      _fixHint = '';
     });
     await _loadSemester(v);
     if (mounted) {
@@ -346,12 +351,21 @@ class _CalendarSheetState extends State<_CalendarSheet> {
     if (info == null || info.firstMonday.isEmpty) {
       return <Widget>[];
     }
-    final String stored = AppState.instance.semesterStart;
+    final AppState app = AppState.instance;
+    final String active = app.reminderSemester;
+    // 只有「当前学期」的校历才参与开学日期校正：翻看历史/未来学期时拿它的
+    // 第 1 周去比全局开学日期，必然“不一致”；点校正更会把全局开学日期与
+    // 提醒学期改成那个学期的值（提醒被清空、桌面卡片串学期）。
+    if (active.isNotEmpty && info.code != active) {
+      return <Widget>[];
+    }
+    final String stored = app.semesterStart;
     // 没设过就不提示：那种情况启动时已自动填了校历的值
     if (stored.isEmpty || stored == info.firstMonday) {
       return _fixHint.isEmpty ? <Widget>[] : _hintBlock(context);
     }
     return <Widget>[
+      if (_fixHint.isNotEmpty) ..._hintBlock(context),
       Container(
         width: double.infinity,
         margin: const EdgeInsets.only(bottom: Gaps.l),
@@ -421,13 +435,14 @@ class _CalendarSheetState extends State<_CalendarSheet> {
     if (info == null || info.firstMonday.isEmpty) {
       return;
     }
+    // 双保险：非当前学期的校历不得改写全局开学日期 / 提醒学期
+    final String active = AppState.instance.reminderSemester;
+    if (active.isNotEmpty && info.code != active) {
+      return;
+    }
     try {
-      await WeekService.setStartMonday(info.firstMonday);
+      await WeekService.setStartMonday(info.firstMonday, semester: info.code);
       await WeekService.align(true);
-      await ReminderService.reschedule(
-          AppState.instance.timetable, AppState.instance.semesterStart);
-      await CardSnapshotStore.refresh(
-          AppState.instance.timetable, AppState.instance.semesterStart);
       if (!mounted) {
         return;
       }

@@ -57,13 +57,13 @@ class CredentialsBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 药丸形（而不是圆角矩形）：与全应用其它输入框统一。
-    // 密码/验证码是“两个输入框叠在一起”，外层用胶囊包住，
-    // 内部两行之间的分隔线仍是直的 —— 视觉上就是「一个药丸里两行」。
+    // 纸墨风：纸面底 + 细线描边 + 12px 小圆角；内部两行之间仍是贯穿的细线，
+    // 视觉上仍是「一个框里两行」。与登录页、重登弹窗的其它输入框同一语言。
     return Container(
       decoration: BoxDecoration(
-        color: context.surfaceVariant,
-        borderRadius: BorderRadius.circular(Gaps.pill),
+        color: context.surfaceColor,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.dividerColor),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -76,10 +76,10 @@ class CredentialsBox extends StatelessWidget {
                 controller: password,
                 obscureText: true,
                 textInputAction: TextInputAction.next,
-                decoration: _bareInput('密码'),
+                decoration: _bareInput(context, '密码'),
               ),
             ),
-            Divider(height: 1, thickness: 0.5, color: context.dividerColor),
+            Divider(height: 1, thickness: 1, color: context.dividerColor),
           ],
           _row(
             context,
@@ -90,7 +90,7 @@ class CredentialsBox extends StatelessWidget {
                   child: TextField(
                     controller: captcha,
                     textInputAction: TextInputAction.done,
-                    decoration: _bareInput('验证码'),
+                    decoration: _bareInput(context, '验证码'),
                     onSubmitted: (_) {
                       if (onSubmit != null) {
                         onSubmit!();
@@ -109,8 +109,14 @@ class CredentialsBox extends StatelessWidget {
   }
 
   /// 去掉 TextField 自带的边框与填充，让它「融进」外层容器
-  InputDecoration _bareInput(String hint) => InputDecoration(
+  InputDecoration _bareInput(BuildContext context, String hint) =>
+      InputDecoration(
         hintText: hint,
+        hintStyle: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w500,
+          color: context.textTertiary,
+        ),
         filled: false,
         border: InputBorder.none,
         enabledBorder: InputBorder.none,
@@ -139,8 +145,9 @@ class CredentialsBox extends StatelessWidget {
         width: 96,
         height: 38,
         decoration: BoxDecoration(
-          color: context.surfaceColor,
+          color: context.schedBgColor,
           borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: context.dividerColor),
         ),
         clipBehavior: Clip.antiAlias,
         child: captchaBytes == null

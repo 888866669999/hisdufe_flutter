@@ -29,6 +29,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../common/url_guard.dart';
 import 'academic_calendar.dart';
+import 'app_state.dart';
 import 'pref_store.dart';
 import 'section_time_store.dart';
 import '../common/constants.dart';
@@ -283,7 +284,10 @@ class CampusCalendarService {
         req.followRedirects = false;
         final http.StreamedResponse st =
             await req.send().timeout(_timeout);
-        final http.Response res = await http.Response.fromStream(st);
+        // 正文读取（2.7MB 图片）也要有超时：只包 send() 的话，
+        // 服务端发完响应头后慢速/卡住正文会让这里永远挂起。
+        final http.Response res =
+            await http.Response.fromStream(st).timeout(_timeout);
 
         if (res.statusCode >= 300 && res.statusCode < 400) {
           final String loc = res.headers['location'] ?? '';
@@ -551,9 +555,10 @@ class CampusCalendarService {
     if (!SectionTimeStore.isDefault()) {
       return false;
     }
+    final List<SectionTime> current = SectionTimeStore.all();
     bool changed = false;
     for (int i = 0; i < kSectionRows; i++) {
-      if (kSections[i].start != rows[i][0] || kSections[i].end != rows[i][1]) {
+      if (current[i].start != rows[i][0] || current[i].end != rows[i][1]) {
         changed = true;
         break;
       }
@@ -569,6 +574,7 @@ class CampusCalendarService {
     // 不能置位「已自定义」标记 —— 否则同步一次就再也不跟随官网了
     // （这个 bug 曾让「官网改动会不会同步」的答案变成「只同步一次」）。
     await SectionTimeStore.saveOfficial(list);
+    await AppState.instance.syncScheduleOutputs();
     return true;
   }
 

@@ -16,9 +16,10 @@ class CourseEntry {
     this.startWeek = 1,
     this.endWeek = 18,
     this.parity = 0,
+    List<List<int>>? weekRanges,
     this.local = false,
     this.rev = 0,
-  });
+  }) : weekRanges = weekRanges ?? <List<int>>[];
 
   String id;
   String courseName;
@@ -37,6 +38,21 @@ class CourseEntry {
   /// 0 = 每周，1 = 单周，2 = 双周
   int parity;
 
+  /// 不连续的周次区间（含端点，升序、两两不相邻）。
+  ///
+  /// 为空表示「就是 startWeek..endWeek 这一段连续区间」。
+  ///
+  /// ===== 为什么不能只有 start/end =====
+  /// 教务处「部分调课」会把某一周从原课程的周次里摘出去，强智页面的
+  /// 周次文本随之变成逗号分隔的多段（真实数据：`1-5,7-18(周)`、
+  /// `1-13,15-18(周)`）；调回原日期后系统**不会**把它合并回 `1-18(周)`。
+  /// 早先模型只能存一段，解析只取第一段（`1-5`），于是从第 6 周起这门课
+  /// 在课表、提醒、桌面卡片上全部「不活跃」——整门课凭空消失。
+  ///
+  /// startWeek / endWeek 仍保留为所有区间的**外包络**（最小值与最大值），
+  /// 供编辑弹窗显示、卡片载荷的旧字段与老缓存兼容。
+  List<List<int>> weekRanges;
+
   /// 是否是用户在本地手工添加/修改的
   bool local;
 
@@ -53,7 +69,18 @@ class CourseEntry {
     if (week <= 0) {
       return true;
     }
-    if (week < startWeek || week > endWeek) {
+    if (weekRanges.isNotEmpty) {
+      bool inRange = false;
+      for (final List<int> r in weekRanges) {
+        if (week >= r[0] && week <= r[1]) {
+          inRange = true;
+          break;
+        }
+      }
+      if (!inRange) {
+        return false;
+      }
+    } else if (week < startWeek || week > endWeek) {
       return false;
     }
     if (parity == 1 && week % 2 == 0) {
@@ -75,9 +102,15 @@ class CourseEntry {
     return '';
   }
 
-  /// 形如 `1-18周` / `1-18周(双周)`
+  /// 形如 `1-18周` / `1-5,7-18周` / `1-18周(双周)`
   String weekSummary() {
-    final String base = '$startWeek-$endWeek周';
+    final String base;
+    if (weekRanges.isNotEmpty) {
+      base =
+          '${weekRanges.map((List<int> r) => '${r[0]}-${r[1]}').join(',')}周';
+    } else {
+      base = '$startWeek-$endWeek周';
+    }
     final String p = parityText();
     return p.isEmpty ? base : '$base($p)';
   }
@@ -92,6 +125,9 @@ class CourseEntry {
         startWeek: startWeek,
         endWeek: endWeek,
         parity: parity,
+        weekRanges: weekRanges
+            .map((List<int> r) => <int>[r[0], r[1]])
+            .toList(),
         local: local,
         rev: rev,
       );
@@ -105,6 +141,9 @@ class CourseEntry {
         'startWeek': startWeek,
         'endWeek': endWeek,
         'parity': parity,
+        'ranges': weekRanges
+            .map((List<int> r) => <int>[r[0], r[1]])
+            .toList(),
         'local': local,
         'rev': rev,
       };
@@ -118,9 +157,32 @@ class CourseEntry {
         startWeek: (j['startWeek'] ?? 1) as int,
         endWeek: (j['endWeek'] ?? 18) as int,
         parity: (j['parity'] ?? 0) as int,
+        weekRanges: _parseRanges(j['ranges']),
         local: (j['local'] ?? false) as bool,
         rev: (j['rev'] ?? 0) as int,
       );
+
+  /// 容错读取周次区间：老缓存没有 `ranges` 字段 → 空列表（退回 start/end）。
+  static List<List<int>> _parseRanges(Object? raw) {
+    final List<List<int>> out = <List<int>>[];
+    if (raw is! List) {
+      return out;
+    }
+    for (final Object? item in raw) {
+      if (item is! List || item.length < 2) {
+        continue;
+      }
+      final Object? a = item[0];
+      final Object? b = item[1];
+      final int? start = a is num ? a.toInt() : int.tryParse('$a');
+      final int? end = b is num ? b.toInt() : int.tryParse('$b');
+      if (start == null || end == null || start <= 0 || end <= 0) {
+        continue;
+      }
+      out.add(<int>[start <= end ? start : end, start <= end ? end : start]);
+    }
+    return out;
+  }
 }
 
 /// 课表格子（第 row 节、第 col 天，都是 0 基）
@@ -294,21 +356,33 @@ class ScoreRecord {
   String courseAttr;
   String minor;
 
-  double creditNumber() => double.tryParse(credit) ?? 0;
+  double creditNumber() => _nonNegativeNumber(credit, 0);
 
-  /// 绩点缺失时返回 -1（而不是 0），以便统计时区分「没绩点」与「绩点为 0」
-  double gpaNumber() => double.tryParse(gpa) ?? -1;
+  /// 绩点缺失时返回 -1，以便统计时区分「没绩点」与「绩点为 0」。
+  double gpaNumber() => _nonNegativeNumber(gpa, -1);
 
-  bool get isFail => (double.tryParse(score) ?? 100) < 60;
+  static double _nonNegativeNumber(String text, double fallback) {
+    final double? value = double.tryParse(text);
+    return value != null && value.isFinite && value >= 0 ? value : fallback;
+  }
+
+  bool get isFail => (double.tryParse(score) ?? 100) < 60 ||
+      <String>{'不及格', '不合格', '未通过'}.contains(score.trim());
 }
 
 /// 成绩汇总
 class ScoreSummary {
-  ScoreSummary(this.count, this.totalCredit, this.weightedGpa);
+  ScoreSummary(
+    this.count,
+    this.totalCredit,
+    this.weightedGpa,
+    this.gpaCredit,
+  );
 
   final int count;
   final double totalCredit;
   final double weightedGpa;
+  final double gpaCredit;
 }
 
 /// 个人信息字段

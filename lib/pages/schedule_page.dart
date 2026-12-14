@@ -1,60 +1,73 @@
-/// 课表页
+/// 课表页（纸墨课表 · Paper & Ink）
 ///
-/// 从鸿蒙版 `pages/SchedulePage.ets` 移植。
+/// 设计：报头（大周次 + 日期 + 朱砂「本周」印章 + 周次刻度尺）→ 星期日期行 →
+/// 整周固定一屏的纸签课程格 → 备注 →（宽屏）右侧「今日」时间线侧栏。
 ///
 /// ===== 加载策略（关键，别改）=====
-/// 课表**优先读本地缓存**，网络只是兜底：
-///   1. 用「当前账号 + 上次学期」找缓存；
-///   2. 账号未知时，若缓存里只有一个账号就用它（多账号时不猜）；
-///   3. 学期未知时用缓存里的第一个学期；
-///   4. 都没有才请求网络。
-/// 这样即使用户离线、或会话已失效，也一定能看到课表 ——
-/// 这也是「只看课表不打扰」的前提。
+/// 课表**优先读本地缓存**，网络只是兜底（见 `_load`）。
 ///
-/// ===== 本地编辑 ====
-/// 用户可点任意格子增删改课程（一格多课时用 chip 切换，每个 chip
-/// 右侧的 × 直接删掉那一门）。改动立即落盘（按账号 + 学期分片），
-/// 同时刷新桌面卡片快照、并重排上课提醒。
+/// ===== 本地编辑 =====
+/// 用户可点任意格子增删改课程；改动立即落盘，刷新卡片快照并重排提醒。
+/// 「是否改过」走 `Timetable.hasLocalEdits()`（local 标记 + serverIds 基线）。
 ///
-/// ===== 怎么判断「课表被改过」=====
-/// 走 `Timetable.hasLocalEdits()`：既看条目的 `local` 标记（新增/修改），
-/// 也对比 `serverIds` 基线（删除）。只看 `local` 是不够的 ——
-/// 删除会把标记连同条目一起去掉，于是删完反倒显示「未修改」，
-/// 用户既看不到「已修改」入口、也没法恢复。
+/// ===== 手势 =====
+/// 横向滑动切换周次：左滑下一周、右滑上一周（进入「指定周」；在「全部」时
+/// 以当前周为基准）。课表页自己吃掉横向手势，所以外壳的翻页 PageView 在
+/// 本页被禁用（见 shell.dart）。
 library;
 
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
 import '../common/constants.dart';
+import '../common/result.dart';
 import '../common/week_calc.dart';
 import '../data/app_state.dart';
-import '../data/re_auth_service.dart';
-import '../data/card_snapshot_store.dart';
 import '../data/pref_store.dart';
-import '../data/reminder_service.dart';
+import '../data/re_auth_service.dart';
 import '../data/section_time_store.dart';
+import '../data/semester_calendar_service.dart';
 import '../data/timetable_store.dart';
 import '../data/week_service.dart';
 import '../model/card_layout.dart';
 import '../model/models.dart';
+import '../network/qz_api.dart';
 import '../parser/timetable_parser.dart';
-import '../theme/glass_kit.dart';
 import '../theme/theme.dart';
-import 'top_bar_slot.dart';
 import '../widgets/calendar_sheet.dart';
-import '../widgets/glass_picker.dart';
-import '../widgets/glass_picker_field.dart';
 import '../widgets/course_editor.dart';
+import '../widgets/glass_picker.dart';
 import '../widgets/state_views.dart';
+
+/// 等宽数字字体栈（时间 / 教室号 / 周次等）。
+const List<String> _kMonoFallback = <String>[
+  'RobotoMono',
+  'Roboto Mono',
+  'Courier New',
+  'Consolas',
+];
+
+TextStyle _mono({
+  double size = 11,
+  FontWeight weight = FontWeight.w600,
+  Color? color,
+  double? height,
+  double? letterSpacing,
+}) {
+  return TextStyle(
+    fontFamily: 'monospace',
+    fontFamilyFallback: _kMonoFallback,
+    fontSize: size,
+    fontWeight: weight,
+    color: color,
+    height: height,
+    letterSpacing: letterSpacing,
+  );
+}
 
 class SchedulePage extends StatefulWidget {
   const SchedulePage({this.onOpenClassroom, super.key});
 
   /// 打开空教室查询页。由外壳传入（页面自己不知道导航结构）。
-  ///
-  /// 入口放在顶栏右上角（原设置按钮的位置）：看课表时最常接着要问的就是
-  /// 「这节哪儿有空教室」，放在同一行最省一次跳转。
   final VoidCallback? onOpenClassroom;
 
   @override
@@ -68,29 +81,23 @@ class _SchedulePageState extends State<SchedulePage> {
   String _error = '';
   String _week = '';
   Timetable? _tt;
-  /// 课表是否来自本地缓存。
-  ///
-  /// **仅用于日志与内部判断，不显示给用户** —— 数据来源是内部策略，
-  /// 写进界面属于实现细节泄漏（见 _footer 的说明）。
-  // ignore: unused_field
-  bool _fromCache = false;
 
-  /// 表头固定高度。
-  ///
-  /// 为什么不参与「5 行等分」：表头内容（星期 + 日期）高度是已知常量，
-  /// 固定它能让下面 5 行的等分计算有确定的分母。否则表头也跟着缩放，
-  /// 行高会随字体度量漂移，一屏是否装得下就变得不可预测。
-  static const double _kHeaderH = 44;
+  String? _requestedSemester;
+  bool _reloadFromServer = false;
+  int _requestGeneration = 0;
 
-  /// 今天那一列的深色药丸底色。取近黑而非纯黑：
-  /// 纯黑在浅色渐变上过于突兀。
-  static const Color _kTodayPill = Color(0xFF33353A);
+  /// 星期/日期表头行高度（不参与 5 行均分）。
+  static const double _kHeaderH = 46;
+
+  bool _isCurrent(QzApi session, int generation) =>
+      mounted &&
+      _app.loggedIn &&
+      _app.isCurrentSession(session) &&
+      generation == _requestGeneration;
 
   @override
   void initState() {
     super.initState();
-    // 默认**自动跟随本周**：只有用户显式选过周次/全部时才用保存值。
-    // 早先直接沿用上次选择，导致「一直停在几周前看的那一周」。
     _week = PrefStore.loadLastWeek();
     if (_week.isEmpty) {
       _week = kWeekAuto;
@@ -100,16 +107,14 @@ class _SchedulePageState extends State<SchedulePage> {
 
   @override
   void dispose() {
-    // 离开课表页时要摘掉顶栏控件，否则顶栏还挂着「周次/学期/校历」，
-    // 点进去却发现点在别的页面上。
-    TopBarSlot.clear();
     super.dispose();
   }
 
   Future<void> _load({bool interactive = false}) async {
-    // 用户点导航进来的首次加载同样算「主动操作」：
-    // 否则会话失效时只会给一句内联提示，逼迫用户再点一次「重试」。
-    // 标记是一次性的（取走即清零），冷启动不受影响。
+    final int generation = ++_requestGeneration;
+    final QzApi session = _app.api;
+    final String account = _app.account;
+    bool current() => _isCurrent(session, generation);
     interactive = interactive || ReAuthService.consumeUserIntent();
     setState(() {
       _loading = true;
@@ -117,216 +122,240 @@ class _SchedulePageState extends State<SchedulePage> {
     });
     try {
       await SectionTimeStore.load();
-      final String account = await _app.resolveAccount();
-
-      // 1) 先按「账号 + 学期」找缓存
-      String semester = _tt?.semester ?? PrefStore.loadLastSemester();
-      if (account.isNotEmpty && semester.isNotEmpty) {
+      if (!current()) return;
+      String semester = _requestedSemester ?? '';
+      if (semester.isEmpty) {
+        // 「当前学期」以校历 / 提醒用的学期为准：换了新学期之后
+        // PrefStore.lastSemester 可能还停在上学期，若继续按它找缓存，
+        // 就会永远命中上学期的旧课表、再也不会向服务器拉新课表。
+        final String active = _app.reminderSemester;
+        final String last = PrefStore.loadLastSemester();
+        semester = active.isNotEmpty && active != last ? active : last;
+      }
+      if (!_reloadFromServer) {
+        if (semester.isEmpty) {
+          final List<String> terms = await TimetableStore.cachedSemesters(account);
+          if (!current()) return;
+          if (terms.contains(_app.reminderSemester)) {
+            semester = _app.reminderSemester;
+          } else if (terms.isNotEmpty) {
+            semester = terms.first;
+          }
+        }
         final Timetable? cached = await TimetableStore.load(account, semester);
+        if (!current()) return;
         if (cached != null) {
-          await _apply(cached, true);
+          await _apply(cached, session, current, save: false);
           return;
         }
       }
 
-      // 2) 账号未知：缓存里只有一个账号时用它
-      if (account.isEmpty && semester.isNotEmpty) {
-        final String found = await TimetableStore.findAccountForSemester(semester);
-        if (found.isNotEmpty) {
-          final Timetable? cached = await TimetableStore.load(found, semester);
-          if (cached != null) {
-            await _apply(cached, true);
-            return;
-          }
-        }
+      final TimetableParseResult result = await session.getTimetable(semester, '');
+      if (!current()) return;
+      if (!result.hasTable) {
+        throw AppError(ErrKind.parse, '教务系统未返回可用的课表');
       }
-
-      // 3) 学期未知：用缓存里的第一个
-      if (account.isNotEmpty && semester.isEmpty) {
-        final List<String> sems = await TimetableStore.cachedSemesters();
-        if (sems.isNotEmpty) {
-          final Timetable? cached = await TimetableStore.load(account, sems.first);
-          if (cached != null) {
-            await _apply(cached, true);
-            return;
-          }
-        }
+      final Timetable tt = result.timetable;
+      if (_app.currentWeek > 0 && tt.week.isEmpty) {
+        tt.week = _app.currentWeek.toString();
       }
-
-      // 4) 兜底：请求网络
-      await _fetchFromNetwork(semester);
+      tt.captureServerBaseline();
+      await _apply(tt, session, current, save: true);
     } catch (e) {
-      if (!mounted) {
-        return;
-      }
-      // 会话失效：先静默续期，成功就重跑一次，用户看不到任何提示。
-      // interactive 决定续期失败时的表现：首次自动加载只给内联提示（不弹窗），
-      // 用户主动刷新/切学期才允许弹重新验证。
-      final bool renewed = await ReAuthService.handlePageError(e, (String msg) {
-        setState(() {
+      if (!current()) return;
+      final bool renewed = await ReAuthService.handlePageError(
+        e,
+        (String msg) => setState(() {
           _loading = false;
           _error = msg;
-        });
-      }, interactive: interactive);
-      if (renewed && mounted) {
-        await _load();
-      }
+        }),
+        interactive: interactive,
+        isCurrent: current,
+      );
+      if (renewed && current()) await _load();
     }
   }
 
-  Future<void> _fetchFromNetwork(String semester) async {
-    final TimetableParseResult res =
-        await _app.api.getTimetable(semester, '');
-    final Timetable tt = res.timetable;
-    if (_app.currentWeek > 0 && tt.week.isEmpty) {
-      tt.week = _app.currentWeek.toString();
-    }
-    await _apply(tt, false);
-    // 网络取回后落盘，下次即可离线看
-    final String acct = await _app.resolveAccount();
-    if (tt.semester.isNotEmpty && acct.isNotEmpty) {
-      await TimetableStore.save(acct, tt.semester, tt);
-    }
-  }
-
-  Future<void> _apply(Timetable tt, bool fromCache) async {
-    // 新鲜拉取的课表要记下「服务器给了哪些课」作为基线，用于检测删除。
-    //
-    // 只在**非缓存**路径记：缓存里存的可能是用户改过的版本，
-    // 拿它当基线等于把之前的改动当成「服务器原本就长这样」，
-    // 删除就检测不出来了（见 Timetable.serverIds 的说明）。
-    if (!fromCache) {
-      tt.captureServerBaseline();
-    }
-    _app.timetable = tt;
-    if (tt.semester.isNotEmpty) {
-      await PrefStore.saveLastSemester(tt.semester);
-    }
-    // 顺便刷新桌面卡片（桌面卡片读的是快照）
-    await CardSnapshotStore.refresh(tt, _app.semesterStart);
-    if (!mounted) {
-      return;
-    }
+  Future<void> _apply(
+    Timetable tt,
+    QzApi session,
+    bool Function() current, {
+    required bool save,
+  }) async {
+    final bool saved = await _app.applyTimetable(
+      tt,
+      session,
+      save: save,
+      requireSaved: _reloadFromServer,
+      isCurrent: current,
+    );
+    if (!current()) return;
     setState(() {
-      _tt = tt;
-      _fromCache = fromCache;
       _loading = false;
+      if (!saved && _reloadFromServer) {
+        _error = '未能保存服务器课表，本地修改已保留';
+        return;
+      }
+      _tt = tt;
+      _requestedSemester = tt.semester;
+      _reloadFromServer = false;
+      if (!saved) _error = '本地保存失败，重启后可能无法离线查看';
     });
-  }
-
-  Future<void> _persist() async {
-    final Timetable? tt = _tt;
-    if (tt == null) {
-      return;
-    }
-    tt.pruneEmptyCells();
-    tt.edited = tt.hasLocalEdits();
-    final String account = await _app.resolveAccount();
-    final bool ok = await TimetableStore.save(account, tt.semester, tt);
-    if (!mounted) {
-      return;
-    }
-    // 保存失败时走页面内的 _error 提示位，**不用 SnackBar**：
-    // 本应用的壳是 GlassScaffold（内部 CupertinoPageScaffold），
-    // 树里没有 Material 的 Scaffold，而 ScaffoldMessenger.showSnackBar
-    // 断言 `_scaffolds.isNotEmpty` —— debug 下直接抛断言，release 下
-    // 用户什么也看不到（这个坑在 PDF 下载那里踩过）。
-    if (!ok) {
-      setState(() => _error = '本地保存失败，修改可能在重启后丢失');
-    }
-    setState(() {});
-    // 课表变了：卡片快照与上课提醒都要跟着更新
-    await CardSnapshotStore.refresh(tt, _app.semesterStart);
-    if (PrefStore.loadReminderOn()) {
-      await ReminderService.reschedule(tt, _app.semesterStart);
-    }
   }
 
   Future<void> _openEditor(int row, int col) async {
     final Timetable? tt = _tt;
-    if (tt == null) {
-      return;
-    }
-    final CellData? cell = tt.findCell(row, col);
-    final List<CourseEntry> initial = cell == null
-        ? <CourseEntry>[]
-        : cell.entries.map((CourseEntry e) => e.clone()).toList();
+    if (tt == null || _loading) return;
+    final QzApi session = _app.api;
+    final int generation = _requestGeneration;
+    bool current() => _isCurrent(session, generation) && identical(_tt, tt);
+    final List<CourseEntry> initial = tt.findCell(row, col)?.entries
+            .map((CourseEntry entry) => entry.clone())
+            .toList() ??
+        <CourseEntry>[];
     final List<CourseEntry>? result = await showDialog<List<CourseEntry>>(
       context: context,
-      builder: (BuildContext ctx) => CourseEditorDialog(
-        row: row,
-        col: col,
-        initial: initial,
-      ),
+      builder: (BuildContext ctx) =>
+          CourseEditorDialog(row: row, col: col, initial: initial),
     );
-    if (result == null || !mounted) {
-      return;
+    if (result == null || !current()) return;
+    setState(() {
+      tt.ensureCell(row, col).entries = result;
+      tt.pruneEmptyCells();
+      tt.edited = tt.hasLocalEdits();
+      _error = '';
+    });
+    final bool saved =
+        await _app.applyTimetable(tt, session, save: true, isCurrent: current);
+    if (current() && !saved) {
+      setState(() => _error = '本地保存失败，修改可能在重启后丢失');
     }
-    final CellData target = tt.ensureCell(row, col);
-    target.entries = result;
-    await _persist();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (_loading) {
-      return const LoadingView(message: '正在获取课表…');
-    }
-    if (_tt == null) {
-      return ErrorView(
-          message: _error.isEmpty ? '暂无课表数据' : _error,
-          onRetry: () => _load(interactive: true));
-    }
-    // 把「周次 / 学期 / 校历」提交到顶栏，与标题和设置按钮同一行。
-    //
-    // 为什么搬上去：这三个控件原先自成一行压在课表上方，把纵向空间吃掉，
-    // 底部备注被挤到只剩两行。移到顶栏后整行高度还给课表与备注。
-    // 提交必须在帧后（见 TopBarSlot 的说明），因此这里只发起，
-    // 不在 build 期间改任何状态。
-    TopBarSlot.submit(_topBarControls());
+  // ==================== 周次解析（三态语义，务必区分）====================
+  //   - `kWeekAuto`：自动跟随本周 → 过滤用「当前周」，日期也用当前周
+  //   - `kWeekAll` ：全部周次     → 过滤**不设条件**（0），日期仍用当前周
+  //   - `'3'`      ：指定第 3 周  → 过滤与日期都用 3
 
-    // 不再需要外层 LayoutBuilder：网格自己会按可用区域均分（见 _grid）。
-    return Column(
-      children: <Widget>[
-        if (_error.isNotEmpty)
-          // 课表有本地缓存，所以这里不遮挡内容：只在上方给一条可点的提示。
-          // 点它 = 用户主动发起重试，此时才允许弹重新验证。
-          Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: Gaps.page, vertical: 2),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(_error,
-                      style: TextStyle(
-                          fontSize: 12, color: context.dangerColor)),
-                ),
-                const SizedBox(width: 8),
-                GestureDetector(
-                  onTap: () => _load(interactive: true),
-                  child: Text('重新加载',
-                      style: TextStyle(
-                          fontSize: 12, color: context.brandColor)),
-                ),
-              ],
-            ),
-          ),
-        Expanded(child: _grid()),
-        // 备注等底部内容整体上移，避开浮层 dock —— 否则被玻璃压住
-        // （真机上「备注」正文就被 dock 遮掉了）。
-        // 见 shell.dart 里 extendBody 的说明：内容会滚到 dock 下面。
-        Padding(
-          padding: const EdgeInsets.only(bottom: Gaps.scrollTail),
-          child: _footer(),
-        ),
+  /// 过滤用周次：**0 表示不按周次过滤**（即「全部」）
+  int _filterWeek() {
+    if (_week == kWeekAuto) {
+      return _app.currentWeek;
+    }
+    if (_week.isEmpty || _week == kWeekAll) {
+      return 0;
+    }
+    return int.tryParse(_week) ?? 0;
+  }
+
+  /// 日期显示用周次：始终是一个真实周次（「全部」时用当前周）
+  int _displayWeek() {
+    if (_week == kWeekAuto || _week.isEmpty || _week == kWeekAll) {
+      return _app.currentWeek;
+    }
+    return int.tryParse(_week) ?? _app.currentWeek;
+  }
+
+  /// 学期总周数：优先取教学周历（同当前课表学期），否则退回 30。
+  int _totalWeeks() {
+    final SemesterInfo? info = SemesterCalendarService.current;
+    final Timetable? tt = _tt;
+    if (info != null &&
+        tt != null &&
+        info.code == tt.semester &&
+        info.totalWeeks > 0) {
+      return info.totalWeeks;
+    }
+    return kMaxWeeks;
+  }
+
+  /// 左右滑切换周次：delta = +1 下一周 / -1 上一周。
+  ///
+  /// 以「当前显示的周」为基准进入指定周模式；「全部」时以当前周（或第 1 周）
+  /// 为基准。到 1 / kMaxWeeks 边界后停住。
+  Future<void> _shiftWeek(int delta) async {
+    if (_loading || _tt == null) return;
+    final int cur = _displayWeek();
+    final int base = cur > 0 ? cur : (_app.currentWeek > 0 ? _app.currentWeek : 1);
+    final int next = (base + delta).clamp(1, kMaxWeeks);
+    final String nw = '$next';
+    if (nw == _week) return;
+    setState(() => _week = nw);
+    await _app.saveScheduleWeek(nw, _app.api);
+  }
+
+  /// 打开学期选择（沿用通用滚轮）。
+  Future<void> _pickSemester() async {
+    final Timetable? tt = _tt;
+    if (tt == null || _loading) return;
+    final QzApi session = _app.api;
+    final int generation = _requestGeneration;
+    final String? v = await showGlassPicker<String>(
+      context,
+      title: '选择学期',
+      current: tt.semester,
+      options: <GlassOption<String>>[
+        for (final String x in tt.semesters) GlassOption<String>(x, x),
       ],
     );
+    if (v == null || v == tt.semester || !_isCurrent(session, generation)) {
+      return;
+    }
+    _requestedSemester = v;
+    _reloadFromServer = false;
+    await _load(interactive: true);
   }
 
-  /// 学期代码的顶栏缩写：`2026-2027-1` → `26-27-1`。
-  ///
-  /// 只在顶栏用；完整的学期串在滚轮弹窗与设置页里照常显示。
-  /// 前缀两位年份已足够区分（同一时间只会看相邻几个学期）。
+  /// 打开周次选择方格弹层。
+  Future<void> _pickWeek() async {
+    if (_loading) return;
+    final QzApi session = _app.api;
+    final int generation = _requestGeneration;
+    final String? picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (BuildContext ctx) => _WeekPickerSheet(
+        current: _week,
+        currentWeek: _app.currentWeek,
+      ),
+    );
+    if (picked == null || !_isCurrent(session, generation)) return;
+    if (picked == _week) return;
+    setState(() => _week = picked);
+    await _app.saveScheduleWeek(picked, session);
+  }
+
+  Future<void> _confirmReset() async {
+    final Timetable? tt = _tt;
+    if (tt == null || _loading) return;
+    final QzApi session = _app.api;
+    final int generation = _requestGeneration;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        title: const Text('恢复为服务器数据'),
+        content: const Text('将清除本学期的所有本地修改（新增、编辑、删除），并从教务系统重新获取课表。是否继续？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: context.dangerColor),
+            child: const Text('恢复'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !_isCurrent(session, generation)) return;
+    _requestedSemester = tt.semester;
+    _reloadFromServer = true;
+    await _load(interactive: true);
+  }
+
+  /// 学期代码缩写：`2026-2027-1` → `26-27-1`。
   String _shortSemester(String code) {
     final List<String> parts = code.split('-');
     if (parts.length != 3) {
@@ -336,394 +365,83 @@ class _SchedulePageState extends State<SchedulePage> {
     return '${y(parts[0])}-${y(parts[1])}-${parts[2]}';
   }
 
-  /// 顶栏里的「周次 / 学期 / 校历 / 空教室」。
-  ///
-  /// ===== 删掉「课表」二字之后为什么还要重新布局 =====
-  /// 标题原先占着这一行最左边，控件只能吃剩下的宽度。标题删掉后这一整行
-  /// 都归控件所有，于是有两个新问题要处理：
-  ///
-  ///   1. **大屏上会被拉得过宽**。`Expanded` 会吃掉全部剩余宽度，在平板上
-  ///      （内容区上限 980）两个选择器各能到 400 逻辑像素 —— 一个写着
-  ///      「第 4 周」的药丸有半个屏幕宽，看着不像控件，像输入框。
-  ///      所以整行套一层 `ConstrainedBox` 限宽并居中：手机上它本来就填满，
-  ///      宽度限制不生效；平板上则收成一排紧凑的控件浮在中间。
-  ///   2. 视觉重心。标题在时这一行是「左标题 + 右控件」；没了标题，
-  ///      若仍左对齐，右边会空出一大片，反而不平衡。居中后是一排完整的
-  ///      工具行，看起来更有意为之。
-  ///
-  /// 与页内版本的区别：
-  ///   - 不再自带页面内边距与底色（顶栏自己有玻璃底）；
-  ///   - 高度收紧到 32（见 GlassKit.topBarControlH），四个控件像素级对齐；
-  ///   - 学期用与其它选择器**同一套药丸玻璃**外观（见 GlassPickerField）。
-  Widget _topBarControls() {
-    final Timetable tt = _tt!;
-    // 两个选择器等宽（flex 3:3）。
-    //
-    // 用 Expanded 而不是 Flexible：早先控件吃不到剩余宽度，只能按固有宽度
-    // 靠右挤着排，周次与学期被压成「26-…」这种截断。
-    //
-    // 为什么是等宽：周次最长是「第 30 周」（4 字 + 空格 ≈ 45px），
-    // 学期缩写是「26-27-1」（7 字符 ≈ 50px），两者体量本就相近；
-    // 等宽能让中间那条缝保持在正中，看着最稳。
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              flex: 3,
-              // 周次不再用下拉框，改为屏幕中央的液态玻璃滚轮弹窗
-              // （31 个周次在下拉列表里翻起来很累；滚轮更贴合「选一个周」）。
-              child: _weekField(),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 3,
-              // 学期选择：同样改为居中玻璃滚轮（与周次一致）。
-              // 顶栏空间有限，这里显示缩写「26-27-1」；完整学期
-              // （2026-2027-1）在点开的滚轮里能看到。
-              //
-              // centered: true —— 旁边的周次框是「值+箭头」整体居中的，
-              // 学期框不居中的话文字贴左、右侧空一块，两个并排明显不齐。
-              child: GlassPickerField(
-                label: '',
-                compact: true,
-                dense: true,
-                centered: true,
-                value:
-                    tt.semester.isEmpty ? '学期' : _shortSemester(tt.semester),
-                onTap: _pickSemester,
-              ),
-            ),
-            const SizedBox(width: 8),
-            // 校历入口：官方校历图 + 官方作息时刻表。
-            // 看课表时最常需要翻的就是它，因此与筛选条件并排。
-            _calendarButton(tt.semester),
-            // 空教室快捷入口：看课表时最常接着要问的就是「哪儿有空教室」。
-            // 放在最右（原设置按钮的位置），与校历按钮同高同形。
-            if (widget.onOpenClassroom != null) ...<Widget>[
-              const SizedBox(width: 8),
-              _classroomButton(),
-            ],
-            // 「已修改」不再占用顶栏：它是个低频的「恢复」入口，却有整整一个
-            // 药丸控件的体量，把周次/学期的宽度挤掉一截。现在挪到下方备注
-            // 标签的右侧，做成与「备注」二字同高的小按钮（见 _editedChip）。
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 空教室快捷入口。
-  ///
-  /// **形状与校历按钮完全一致**：同样用 `GlassButton.custom` + 同样的
-  /// `LiquidRoundedRectangle(borderRadius: 20)` + 同样的高度。
-  /// 早先用 GestureDetector + fieldBackdrop（药丸圆角 999），在
-  /// 「宽 36 / 高 32」这种近方形比例下会被收敛成一个**圆**，
-  /// 与旁边圆角矩形的校历按钮并排时明显不是一套控件。
-  ///
-  /// 只放图标不放文字：顶栏横向空间要留给周次与学期，
-  /// Tooltip 保证语义不丢（读屏也能读到）。
-  Widget _classroomButton() {
-    return Tooltip(
-      message: '空教室查询',
-      child: GlassButton.custom(
-        onTap: () => widget.onOpenClassroom?.call(),
-        shape: const LiquidRoundedRectangle(borderRadius: 20),
-        // 自管图层：它是独立元素，不在任何玻璃容器内部
-        useOwnLayer: true,
-        width: 46,
-        height: GlassKit.topBarControlH,
-        child: Icon(Icons.meeting_room_outlined,
-            size: 17, color: context.brandColor),
-      ),
-    );
-  }
-
-  /// 校历入口按钮：液态玻璃效果。
-  ///
-  /// 这里能用玻璃按钮的原因：它是**独立浮在页面上**的元素，
-  /// 不在任何玻璃容器内部。库作者明确禁止「玻璃套玻璃」
-  /// （交互玻璃自带折射面，嵌套会产生双重折射、裁掉弹性动画，
-  /// 并浪费 GPU 填充率），所以弹窗内部的按钮保持普通样式。
-  // ==================== 周次解析（三态语义，务必区分）====================
-  //
-  // `_week` 有三种取值，用途不同，**不能混用同一个解析**：
-  //   - `kWeekAuto`：自动跟随本周 → 过滤用「当前周」，日期也用当前周
-  //   - `''`      ：全部周次     → 过滤**不设条件**（0），日期仍用当前周
-  //   - `'3'`     ：指定第 3 周  → 过滤与日期都用 3
-  //
-  // 早先把「全部」也解析成当前周（`int.tryParse('') ?? currentWeek`），
-  // 于是选了「全部」其实只显示当前周 —— 选项与行为不符，属于静默错误。
-
-  /// 过滤用周次：**0 表示不按周次过滤**（即「全部」）
-  int _filterWeek() {
-    if (_week == kWeekAuto || _week.isEmpty) {
-      // 「自动」按当前周过滤；「全部」返回 0（不过滤）
-      return _week == kWeekAuto ? _app.currentWeek : 0;
+  String _academicYear(String code) {
+    final List<String> parts = code.split('-');
+    if (parts.length < 2) {
+      return code;
     }
-    return int.tryParse(_week) ?? 0;
+    return '${parts[0]}—${parts[1]} 学年';
   }
 
-  /// 日期显示用周次：始终是一个真实周次（「全部」时用当前周）
-  int _displayWeek() {
-    if (_week == kWeekAuto || _week.isEmpty) {
-      return _app.currentWeek;
+  String _weekHeadline() {
+    if (_week == kWeekAll) {
+      return '全部周次';
     }
-    return int.tryParse(_week) ?? _app.currentWeek;
+    final int d = _displayWeek();
+    return d > 0 ? '第 $d 周' : '课表';
   }
 
-  /// 打开学期滚轮
-  Future<void> _pickSemester() async {
-    final Timetable tt = _tt!;
-    final String? v = await showGlassPicker<String>(
-      context,
-      title: '选择学期',
-      current: tt.semester,
-      options: <GlassOption<String>>[
-        for (final String x in tt.semesters) GlassOption<String>(x, x),
-      ],
-    );
-    if (v == null || v == tt.semester || !mounted) {
-      return;
+  // ==================== 布局 ====================
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const LoadingView(message: '正在获取课表…');
     }
-    setState(() {
-      _tt = Timetable(semester: v);
-      _loading = true;
-    });
-    // 切学期是用户主动操作
-    await _load(interactive: true);
-  }
-
-  /// 周次选择入口：点开居中玻璃弹窗。
-  ///
-  /// 显示当前周次；为空（未选/「全部」）时显示「全部」。
-  Widget _weekField() {
-    final bool auto = _week == kWeekAuto;
-    final int w = auto ? _app.currentWeek : (int.tryParse(_week) ?? 0);
-    // 只显示「第 N 周」。三种状态（跟随本周 / 全部 / 指定周）收敛成同一个
-    // 短语面：跟随本周与指定周都显示周号，选「全部」时才显示「全部」。
-    //
-    // 刻意不再显示「本周」小标记：跟随本周时周号本身就是当前周
-    // （如「第 4 周」），再挂一个「本周」既重复又占宽 ——
-    // 用户要的是「直接看到第几周」。
-    final String label = w > 0 ? '第 $w 周' : '全部';
-    return GestureDetector(
-      onTap: _pickWeek,
-      // 药丸玻璃：与学期选择器、顶栏右侧的设置按钮同一套外观与尺寸
-      child: GlassKit.fieldBackdrop(
-        context,
-        child: Container(
-          height: GlassKit.topBarControlH,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              // 不再放星期图标：顶栏要给「第几周」本身留空间，
-              // 且图标与右侧设置按钮的齿轮在视觉上互相干扰
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: GlassKit.topBarControlFs,
-                    fontWeight: FontWeight.w600,
-                    color: context.textPrimary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 2),
-              Icon(Icons.unfold_more,
-                  size: GlassKit.topBarControlFs + 2, color: context.textSecondary),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 打开周次选择器，选中后保存并刷新。
-  ///
-  /// 用通用玻璃滚轮（`glass_picker`）而不是专用实现 ——
-  /// 全应用的下拉都收敛到同一个组件，样式与交互必然一致，
-  /// 也不会出现「改了一个忘了另一个」。
-  Future<void> _pickWeek() async {
-    final int cw = _app.currentWeek;
-    final String? picked = await showGlassPicker<String>(
-      context,
-      title: '选择周次',
-      current: _week,
-      options: <GlassOption<String>>[
-        GlassOption<String>(kWeekAuto, '跟随本周'),
-        const GlassOption<String>('', '全部'),
-        for (int w = 1; w <= kMaxWeeks; w++)
-          GlassOption<String>('$w', '第 $w 周'),
-      ],
-      // 「本周」标记：让用户一眼看到现在处在哪一周
-      markLabel: (String v) => v == '$cw' ? '本周' : '',
-    );
-    if (picked == null || !mounted) {
-      return;
+    if (_tt == null) {
+      return ErrorView(
+        message: _error.isEmpty ? '暂无课表数据' : _error,
+        onRetry: () => _load(interactive: true),
+      );
     }
-    setState(() => _week = picked);
-    PrefStore.saveLastWeek(picked);
-  }
-
-  Widget _calendarButton(String semester) {
-    return Tooltip(
-      message: '校历与作息表',
-      child: GlassButton.custom(
-        // 注意：GlassButton 用 onTap，与 ElevatedButton 的 onPressed 相反
-        // （而 GlassIconButton 反倒是 onPressed，两者容易记反）。
-        onTap: () =>
-            showAcademicCalendarSheet(context, semesterCode: semester),
-        shape: const LiquidRoundedRectangle(borderRadius: 20),
-        // 自管图层：它在筛选栏里是独立元素，不是玻璃容器的子节点
-        useOwnLayer: true,
-        // 与周次/学期选择器同高同宽档位：顶栏四个控件必须像素级对齐
-        width: 72,
-        height: GlassKit.topBarControlH,
-        // 必须用 `.custom` + child：`GlassButton` 的 `label` 只是
-        // **无障碍语义标签**（给读屏用的），它不会画出文字 ——
-        // 只传 icon/label 时按钮上只有图标（实测踩到过）。
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            const Icon(Icons.calendar_month_outlined, size: 15),
-            const SizedBox(width: 5),
-            Text('校历',
-                style: TextStyle(fontSize: 13, color: context.textPrimary)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _confirmReset() async {
-    final bool? ok = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('恢复为服务器数据'),
-        content: const Text(
-            '将清除本学期的所有本地修改（新增、编辑、删除），并从教务系统重新获取课表。是否继续？'),
-        actions: <Widget>[
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: context.dangerColor),
-            child: const Text('恢复'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) {
-      return;
-    }
-    final Timetable? tt = _tt;
-    if (tt == null) {
-      return;
-    }
-    final String account = await _app.resolveAccount();
-    await TimetableStore.remove(account, tt.semester);
-    setState(() => _loading = true);
-    // 用户主动点了「恢复为服务器数据」
-    await _load(interactive: true);
-  }
-
-  /// 课表网格：**整周固定一屏**（7 天 × 5 节同时可见，无横纵滚动）。
-  ///
-  /// ===== 版式参照成熟课表 App（用户指定的视觉基准）=====
-  ///   1. 极浅冷色**渐变底**代替白底 + 网格线：彩色课程卡直接浮在渐变上，
-  ///      不需要分隔线与单元格描边；空白区域保持干净（仍可点击新增课程）。
-  ///   2. **实心彩卡 + 白字**（见 `CoursePalette`），按颜色记课。
-  ///   3. 表头**星期 + 日期**两行，今天用深色药丸反白标出。
-  ///   4. 左侧节次列：节次名 + 起止时刻，弱色小字 —— 它是「尺子」，
-  ///      不该与课程卡抢注意力。
-  ///
-  /// ===== 两条必须遵守的约束（别改回去）=====
-  ///   1. **行高不能再由课程内容决定**。早先用 `IntrinsicHeight` 让行随课程
-  ///      撑高 —— 一屏装不下 5 行，必然纵向滚动。现在每行等分剩余高度。
-  ///   2. **内容必须能收缩**。格子变小后文字若还按固有高度排就会溢出，
-  ///      所以所有文本都走 `maxLines + ellipsis`，卡内再套 `ClipRect` 兜底。
-  Widget _grid() {
-    final Timetable tt = _tt!;
-    // 过滤与日期分开解析（见上面两个 helper 的说明）
-    final int week = _filterWeek();
-    final int dispWeek = _displayWeek();
-
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints c) {
-        // 节次列宽：要容纳「一、二」加上两行时刻
-        final double labelW = (c.maxWidth * 0.105).clamp(38.0, 60.0);
-        // 列宽 = 可用宽度减去节次列后 7 等分 —— 确定值，7 列恰好铺满
-        final double colW = (c.maxWidth - labelW) / kWeekdayCols;
-        // 教室/教师是否显示。
-        //
-        // 早先门槛设在 68dp，结果 54.6dp 列宽的手机上**永远不显示教室** ——
-        // 而教室恰恰是课表里最常被查的信息。参照实现在约 47dp 的卡片里
-        // 照样显示（只是换行），因此把门槛降到「能容下两三个字符」即可，
-        // 窄的时候靠换行与省略，而不是直接不显示。
-        final bool roomy = colW >= 42;
-        // 字号随格子缩放，避免窄格子把字挤成竖排
-        final double nameFs = (colW * 0.17).clamp(9.0, 11.5);
-        final double metaFs = (colW * 0.135).clamp(7.5, 9.5);
-        // 行高是确定值：5 行等分「表头之外的可用高度」。
-        // **卡内显示几行不再在这里估算** —— 估算必然低估（漏算内边距、
-        // 行距、单双周那行），矮屏上会直接溢出。改为在 _cell 里用真实
-        // 文本度量逐级降级，见 model/card_layout.dart。
-        final double rowH =
-            ((c.maxHeight - _kHeaderH) / kSectionRows).clamp(20.0, 420.0);
+        final bool wide = c.maxWidth >= 940;
+        final double topInset = MediaQuery.paddingOf(context).top;
+        final Timetable tt = _tt!;
 
-        return Container(
-          // 整页统一底色（与筛选栏、底部栏同色号）——
-          // 之前表格用渐变、栏用白色，三种底色并存显得不统一。
+        final Widget mainCol = Column(
+          children: <Widget>[
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                wide ? 24 : 16,
+                topInset + (wide ? 14 : 6),
+                wide ? 20 : 14,
+                0,
+              ),
+              child: _masthead(wide: wide),
+            ),
+            if (_error.isNotEmpty) _errorBar(),
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                // 横向滑动切换周次：左滑下一周、右滑上一周
+                onHorizontalDragEnd: (DragEndDetails d) {
+                  final double v = d.primaryVelocity ?? 0;
+                  if (v < -220) {
+                    _shiftWeek(1);
+                  } else if (v > 220) {
+                    _shiftWeek(-1);
+                  }
+                },
+                child: _grid(wide: wide),
+              ),
+            ),
+            _footer(),
+          ],
+        );
+
+        if (!wide) {
+          return ColoredBox(color: context.schedBgColor, child: mainCol);
+        }
+        // 宽屏（平板横屏）：课表主列 + 右侧「今日」时间线侧栏
+        return ColoredBox(
           color: context.schedBgColor,
-          child: Column(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              // 表头高度固定（内容只有星期与日期，是已知量），不参与均分
-              SizedBox(
-                height: _kHeaderH,
-                child: Row(
-                  children: <Widget>[
-                    SizedBox(width: labelW, child: _monthCell(dispWeek)),
-                    for (int d = 0; d < kWeekdayCols; d++)
-                      SizedBox(
-                        width: colW,
-                        child: _weekdayHeader(d, dispWeek, compact: !roomy),
-                      ),
-                  ],
-                ),
-              ),
-              // 5 行等分剩余高度 → 整周恰好铺满可用区域
-              Expanded(
-                child: Column(
-                  children: <Widget>[
-                    for (int r = 0; r < kSectionRows; r++)
-                      Expanded(
-                        child: _sectionRow(
-                          r,
-                          labelW,
-                          colW,
-                          week,
-                          roomy: roomy,
-                          nameFs: nameFs,
-                          metaFs: metaFs,
-                          rowH: rowH,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (tt.remark.isNotEmpty)
-                _remarkBox(tt.remark)
-              // 没有备注正文但有改动时，仍要给出「已修改」入口
-              // （见 _editedOnlyStrip 的说明）
-              else if (tt.edited)
-                _editedOnlyStrip(),
+              Expanded(child: mainCol),
+              _TodayPanel(tt: tt, week: _filterWeek()),
             ],
           ),
         );
@@ -731,117 +449,467 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
-  /// 备注：说明性文字，不是课表本身的一部分，所以放在网格**下方**；
-  /// 用半透明底让它与渐变背景区分开，又不至于像一块白色补丁。
-  Widget _remarkBox(String remark) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: Gaps.m, vertical: 6),
-      // 备注与表格同底色，仅靠一条分隔线与留白区分 —— 不再引入第三种底色
-      color: context.schedBgColor,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _remarkLabelRow(),
-          const SizedBox(height: 2),
-          // 完整展示，不截断：备注里是「哪些课没排进课表」这类必须看全的
-          // 信息，截成两行加省略号等于没写。顶栏搬走筛选控件后，
-          // 纵向空间已经够它自然撑开。
-          Text(remark,
-              style: TextStyle(fontSize: 10, color: context.textSecondary)),
-        ],
-      ),
-    );
-  }
+  /// 报头：印章行 + 大周次 / 日期 / 印章 + 周次刻度尺。
+  Widget _masthead({required bool wide}) {
+    final Timetable tt = _tt!;
+    final int dispWeek = _displayWeek();
+    final bool isCur = _app.currentWeek > 0 && dispWeek == _app.currentWeek;
+    final String mon = dispWeek > 0 ? WeekService.dayLabel(dispWeek, 0) : '';
+    final String sun = dispWeek > 0 ? WeekService.dayLabel(dispWeek, 6) : '';
+    final String sem = tt.semester.isEmpty ? '' : _shortSemester(tt.semester);
 
-  /// 备注标签行：「备注」+（改过课表时）右侧的「已修改」小按钮。
-  ///
-  /// ===== 「已修改」为什么放在这里 =====
-  /// 它原本是顶栏里一个和「周次/学期」同高的药丸控件。但它是个**低频的
-  /// 恢复入口**（只在手动改过课表后才出现），却要占掉顶栏一行里最紧俏的
-  /// 一段宽度，把两个每天都要用的选择器挤窄。
-  ///
-  /// 挪到备注标签右侧后：
-  ///   - 体量降到与「备注」二字同高，不再是个「控件」，而是一句附注；
-  ///   - 位置语义也对：这行字说的正是「课表被改动过」这类说明，
-  ///     与备注是同一个层级的信息。
-  Widget _remarkLabelRow() {
-    return Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text('备注',
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: context.warningColor,
-            )),
-        if (_tt?.edited ?? false) ...<Widget>[
-          const SizedBox(width: 8),
-          _editedChip(),
-        ],
+        Row(
+          children: <Widget>[
+            // 朱砂印章 + 字标
+            Container(
+              width: 20,
+              height: 20,
+              decoration: BoxDecoration(
+                color: context.brandColor,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              alignment: Alignment.center,
+              child: const Text(
+                '财',
+                style: TextStyle(
+                  fontFamily: 'serif',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFFFDF6EC),
+                  height: 1.1,
+                ),
+              ),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              'hi山财',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.1,
+                color: context.textPrimary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _academicYear(tt.semester),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _mono(
+                  size: 9,
+                  color: context.textTertiary,
+                  letterSpacing: 1.2,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _chipButton(
+              icon: Icons.calendar_month_outlined,
+              label: '校历',
+              onTap: () =>
+                  showAcademicCalendarSheet(context, semesterCode: tt.semester),
+            ),
+            if (widget.onOpenClassroom != null) ...<Widget>[
+              const SizedBox(width: 6),
+              _chipButton(
+                icon: Icons.meeting_room_outlined,
+                label: '空教室',
+                onTap: () => widget.onOpenClassroom?.call(),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Expanded(
+              child: GestureDetector(
+                onTap: _pickWeek,
+                behavior: HitTestBehavior.opaque,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            _weekHeadline(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: wide ? 40 : 34,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.8,
+                              height: 1.02,
+                              color: context.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: wide ? 22 : 20,
+                          color: context.textTertiary,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: <Widget>[
+                        if (mon.isNotEmpty && sun.isNotEmpty) ...<Widget>[
+                          Text(
+                            '$mon — $sun',
+                            style: _mono(
+                              size: 10.5,
+                              color: context.textSecondary,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(
+                              '·',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                color: context.textTertiary,
+                              ),
+                            ),
+                          ),
+                        ],
+                        GestureDetector(
+                          onTap: _pickSemester,
+                          behavior: HitTestBehavior.opaque,
+                          child: Text(
+                            sem.isEmpty ? '选择学期 ▾' : '$sem ▾',
+                            style: _mono(
+                              size: 10.5,
+                              color: context.textSecondary,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (isCur) _weekStamp('本周'),
+          ],
+        ),
+        const SizedBox(height: 8),
+        _ticks(dispWeek),
       ],
     );
   }
 
-  /// 「已修改」小按钮。
-  ///
-  /// 刻意不用玻璃：这个尺寸（约 40×15）下折射与高光根本看不出来，
-  /// 却要为它多开一个图层；一层淡琥珀色底足以表达「这是个可点的标签」，
-  /// 也正好与「备注」的警示色同族。
-  Widget _editedChip() {
-    return GestureDetector(
-      onTap: _confirmReset,
-      // 命中区域比视觉稍大一点，手指才好点中
-      behavior: HitTestBehavior.opaque,
+  /// 朱砂「本周」印章（两字竖排、微旋）。
+  Widget _weekStamp(String text) {
+    final String a = text.length > 1 ? text.substring(0, 1) : text;
+    final String b = text.length > 1 ? text.substring(1) : '';
+    return Transform.rotate(
+      angle: -0.07,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        width: 40,
+        height: 40,
         decoration: BoxDecoration(
-          color: context.warningColor.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(999),
+          color: context.brandColor,
+          borderRadius: BorderRadius.circular(5),
         ),
-        child: Text('已修改',
-            style: TextStyle(
-              // 与「备注」同字号：这一行里两者是同一层级的附注
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: context.warningColor,
-            )),
+        alignment: Alignment.center,
+        child: Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(3),
+            border: Border.all(
+              color: const Color(0x66FFF4E9),
+              width: 1.2,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                a,
+                style: const TextStyle(
+                  fontFamily: 'serif',
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w900,
+                  height: 1.05,
+                  color: Color(0xFFFDF4E9),
+                ),
+              ),
+              if (b.isNotEmpty)
+                Text(
+                  b,
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w900,
+                    height: 1.05,
+                    color: Color(0xFFFDF4E9),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  /// 没有备注正文、但课表被改过时的窄条：只放那枚「已修改」小按钮。
-  ///
-  /// 为什么需要它：不是每份课表都有备注行（`#bz_td` 可能不存在）。
-  /// 若把小按钮**只**挂在备注标签旁边，那些没有备注的课表就再也找不到
-  /// 恢复入口了 —— 而这恰恰是用户改坏课表后最需要的地方。
-  ///
-  /// 这里**只**放按钮、不放「备注」二字：没有备注正文却顶着一个
-  /// 「备注」标签，会让人以为下面缺了一段内容。
-  Widget _editedOnlyStrip() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: Gaps.m, vertical: 6),
-      color: context.schedBgColor,
-      child: Align(alignment: Alignment.centerLeft, child: _editedChip()),
+  /// 学期进度刻度尺：过去 = 淡墨、当前 = 朱砂高条、未来 = 细线。
+  Widget _ticks(int now) {
+    final int total = _totalWeeks();
+    return SizedBox(
+      height: 10,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          for (int i = 1; i <= total; i++)
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 1.1),
+                child: Container(
+                  height: i == now ? 9 : 3,
+                  decoration: BoxDecoration(
+                    color: i == now
+                        ? context.brandColor
+                        : (i < now
+                            ? context.textTertiary.withValues(alpha: 0.55)
+                            : context.dividerColor),
+                    borderRadius: BorderRadius.circular(i == now ? 1.5 : 1),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
-  /// 表头最左侧的月份格。
-  ///
-  /// 只在**能算出日期**时显示月份：周次未配置时算不出月份，
-  /// 显示一个「月」字反而让人以为有数据。
+  /// 描边小药丸按钮（校历 / 空教室）。
+  Widget _chipButton({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: context.dividerColor),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 13.5, color: context.textSecondary),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.2,
+                color: context.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _errorBar() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: Gaps.page, vertical: 4),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              _error,
+              style: TextStyle(fontSize: 12, color: context.dangerColor),
+            ),
+          ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () => _load(interactive: true),
+            behavior: HitTestBehavior.opaque,
+            child: Text(
+              '重新加载',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: context.brandColor,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ==================== 网格 ====================
+
+  /// 课表网格：**整周固定一屏**（7 天 × 5 节同时可见，无横纵滚动）。
+  Widget _grid({required bool wide}) {
+    final Timetable tt = _tt!;
+    final int week = _filterWeek();
+    final int dispWeek = _displayWeek();
+
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        final double padL = wide ? 24 : 6;
+        final double padR = wide ? 20 : 10;
+        final double labelW = wide ? 56.0 : (c.maxWidth * 0.085).clamp(30.0, 42.0);
+        const double gap = 3.0;
+        final double gridW = c.maxWidth - padL - padR;
+        // 节次列 + 7 天，列间与节次列后各留一道缝（共 7 道）
+        final double colW = (gridW - labelW - gap * 7) / kWeekdayCols;
+        final bool roomy = colW >= 40;
+        final double nameFs = wide
+            ? (colW * 0.118).clamp(12.0, 13.5)
+            : (colW * 0.235).clamp(9.5, 11.5);
+        final double metaFs = wide ? 10.0 : (colW * 0.185).clamp(7.5, 9.0);
+        final double rowH = ((c.maxHeight - _kHeaderH) / kSectionRows)
+            .clamp(20.0, 420.0);
+
+        final bool showToday = dispWeek > 0 &&
+            _app.semesterStart.isNotEmpty &&
+            WeekCalc.isTodayInWeek(_app.semesterStart, dispWeek, DateTime.now());
+        final int todayDay = DateTime.now().weekday - 1;
+
+        return Column(
+          children: <Widget>[
+            // 表头：星期 + 日期
+            SizedBox(
+              height: _kHeaderH,
+              child: Padding(
+                padding: EdgeInsets.only(left: padL, right: padR),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    SizedBox(width: labelW, child: _monthCell(dispWeek)),
+                    const SizedBox(width: gap),
+                    for (int d = 0; d < kWeekdayCols; d++) ...<Widget>[
+                      if (d > 0) const SizedBox(width: gap),
+                      SizedBox(
+                        width: colW,
+                        child: _weekdayHeader(d, dispWeek, compact: !roomy),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(left: padL, right: padR),
+                child: Stack(
+                  children: <Widget>[
+                    // 今天整列的浅朱砂洗底带
+                    if (showToday)
+                      Positioned(
+                        left: labelW + gap + todayDay * (colW + gap),
+                        top: 3,
+                        bottom: 2,
+                        width: colW,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: context.brandColor.withValues(
+                              alpha: context.isDark ? 0.11 : 0.055,
+                            ),
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: context.brandColor.withValues(
+                                alpha: context.isDark ? 0.24 : 0.12,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Column(
+                      children: <Widget>[
+                        for (int r = 0; r < kSectionRows; r++)
+                          Expanded(
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 1.5),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  SizedBox(
+                                    width: labelW,
+                                    child: _timeLabel(
+                                      SectionTimeStore.at(r),
+                                      roomy: roomy,
+                                      availH: rowH,
+                                      wide: wide,
+                                    ),
+                                  ),
+                                  const SizedBox(width: gap),
+                                  for (int d = 0; d < kWeekdayCols; d++) ...<Widget>[
+                                    if (d > 0) const SizedBox(width: gap),
+                                    SizedBox(
+                                      width: colW,
+                                      child: _cell(
+                                        tt,
+                                        r,
+                                        d,
+                                        week,
+                                        roomy: roomy,
+                                        nameFs: nameFs,
+                                        metaFs: metaFs,
+                                        rowH: rowH,
+                                        colW: colW,
+                                        wide: wide,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (tt.remark.isNotEmpty)
+              _remarkBox(tt.remark)
+            else if (tt.edited)
+              _editedOnlyStrip(),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 表头最左侧的月份格（`12月`，等宽小字）。
   Widget _monthCell(int week) {
     final String label = week > 0 ? WeekService.monthLabel(week, 0) : '';
     if (label.isEmpty) {
       return const SizedBox.shrink();
     }
-    return Center(
-      child: Text(label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: context.textSecondary,
-          )),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        label,
+        style: _mono(size: 8.5, weight: FontWeight.w700, color: context.textTertiary),
+      ),
     );
   }
 
@@ -851,86 +919,96 @@ class _SchedulePageState extends State<SchedulePage> {
         WeekCalc.isTodayInWeek(_app.semesterStart, week, DateTime.now()) &&
         DateTime.now().weekday - 1 == day;
     final String wd = kWeekdayLabels[day].replaceFirst('星期', '');
-    // 日期数字：`MM/DD` 取后一段；取不到就只显示星期
     final String dayNum = date.contains('/') ? date.split('/').last : '';
+    final double wdFs = compact ? 10.5 : 11;
 
-    // 今天：深色药丸反白，一眼定位「现在在哪一列」
     if (isToday && dayNum.isNotEmpty) {
-      return Center(
-        child: Container(
-          padding:
-              EdgeInsets.symmetric(horizontal: compact ? 6 : 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: _kTodayPill,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(wd,
-                  maxLines: 1,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
-                  )),
-              Text(dayNum,
-                  maxLines: 1,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                  )),
-            ],
-          ),
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(
+              wd,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: wdFs,
+                fontWeight: FontWeight.w800,
+                color: context.brandColor,
+              ),
+            ),
+            const SizedBox(height: 1),
+            Container(
+              width: 23,
+              height: 23,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: context.brandColor,
+                shape: BoxShape.circle,
+              ),
+              child: Text(
+                dayNum,
+                maxLines: 1,
+                style: _mono(
+                  size: 11,
+                  weight: FontWeight.w700,
+                  color: const Color(0xFFFFF9F0),
+                ),
+              ),
+            ),
+          ],
         ),
       );
     }
 
-    return Center(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Text(wd,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: compact ? 11 : 12,
-                fontWeight: FontWeight.w500,
-                color: context.textSecondary,
-              )),
+          Text(
+            wd,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: wdFs,
+              fontWeight: FontWeight.w700,
+              color: context.textSecondary,
+            ),
+          ),
           if (dayNum.isNotEmpty)
-            Text(dayNum,
-                maxLines: 1,
-                style: TextStyle(
-                    fontSize: compact ? 11 : 12,
-                    color: context.textTertiary)),
+            Text(
+              dayNum,
+              maxLines: 1,
+              style: _mono(
+                size: 11.5,
+                color: context.textSecondary,
+              ),
+            )
+          else
+            const SizedBox(height: 14),
         ],
       ),
     );
   }
 
-  /// 左侧节次标签：节次名 + 起止时刻。
-  ///
-  /// ===== 为什么也要逐级降级 =====
-  /// 这一列在矮屏（横屏）上会被压到 20dp 出头，而「节次名 + 开始 + 结束」
-  /// 三行小字加起来约 36dp —— 直接堆上去必然溢出（画面上是黄黑警告条）。
-  /// 因此和课程卡用同一套思路：**先量真实高度，再按优先级丢弃**。
-  /// 丢弃顺序：结束时刻 → 开始时刻 → 节次名收成一行。
-  ///
-  /// 为什么保留节次名到最后：它是这一行的**身份**（第几大节）；
-  /// 时刻是辅助信息，用户最常看的是「这节课在第几节」。
-  Widget _timeLabel(SectionTime? st, {required bool roomy, required double availH}) {
+  /// 左侧节次标签：节次名 + 起止时刻（逐级降级防溢出）。
+  Widget _timeLabel(
+    SectionTime? st, {
+    required bool roomy,
+    required double availH,
+    required bool wide,
+  }) {
     if (st == null) {
       return const SizedBox.shrink();
     }
-    final String name = st.label.replaceAll('第', '').replaceAll('节', '');
-    final double nameFs = roomy ? 11 : 10;
-    const double timeFs = 9;
+    final String name =
+        st.label.replaceAll('第', '').replaceAll('节', '').replaceAll('、', '·');
+    final double nameFs = wide ? 10.5 : (roomy ? 9.5 : 9);
+    final double timeFs = wide ? 8 : 7.5;
     final double lineName = nameFs * 1.2;
-    const double lineTime = timeFs * 1.25;
+    final double lineTime = timeFs * 1.25;
     const double gap = 1;
 
-    // 预算按「内容高度」算：扣掉上下 padding
     final double budget = (availH - 4).clamp(0.0, 9999.0);
 
     bool fits(int nameLines, bool showStart, bool showEnd) {
@@ -944,11 +1022,9 @@ class _SchedulePageState extends State<SchedulePage> {
       return h <= budget;
     }
 
-    // 逐级降级：先丢结束、再丢开始、最后把节次名收成一行
     int nameLines = 2;
     if (!fits(nameLines, true, true)) {
       if (fits(nameLines, true, false)) {
-        // 只显示开始时刻
         return _labelColumn(name, nameFs, nameLines, st.start, '', timeFs);
       }
       if (fits(nameLines, false, false)) {
@@ -973,6 +1049,7 @@ class _SchedulePageState extends State<SchedulePage> {
   ) {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         Text(
           name,
@@ -982,61 +1059,23 @@ class _SchedulePageState extends State<SchedulePage> {
           style: TextStyle(
             fontSize: nameFs,
             height: 1.2,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w800,
             color: context.textSecondary,
           ),
         ),
         if (start.isNotEmpty) ...<Widget>[
           const SizedBox(height: 1),
-          Text(start,
-              maxLines: 1,
-              style: TextStyle(fontSize: timeFs, color: context.textTertiary)),
+          Text(
+            start,
+            maxLines: 1,
+            style: _mono(size: timeFs, weight: FontWeight.w500, color: context.textTertiary, height: 1.25),
+          ),
         ],
         if (end.isNotEmpty)
-          Text(end,
-              maxLines: 1,
-              style: TextStyle(fontSize: timeFs, color: context.textTertiary)),
-      ],
-    );
-  }
-
-  /// 一个节次行。高度由父级 `Expanded` 均分给定，**不随内容变化**。
-  Widget _sectionRow(
-    int row,
-    double labelW,
-    double colW,
-    int week, {
-    required bool roomy,
-    required double nameFs,
-    required double metaFs,
-    required double rowH,
-  }) {
-    final Timetable tt = _tt!;
-    final SectionTime? st = SectionTimeStore.at(row);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        SizedBox(
-          width: labelW,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
-            child: _timeLabel(st, roomy: roomy, availH: rowH),
-          ),
-        ),
-        for (int d = 0; d < kWeekdayCols; d++)
-          SizedBox(
-            width: colW,
-            child: _cell(
-              tt,
-              row,
-              d,
-              week,
-              roomy: roomy,
-              nameFs: nameFs,
-              metaFs: metaFs,
-              rowH: rowH,
-              colW: colW,
-            ),
+          Text(
+            end,
+            maxLines: 1,
+            style: _mono(size: timeFs, weight: FontWeight.w500, color: context.textTertiary, height: 1.25),
           ),
       ],
     );
@@ -1052,37 +1091,31 @@ class _SchedulePageState extends State<SchedulePage> {
     required double metaFs,
     required double rowH,
     required double colW,
+    required bool wide,
   }) {
     final CellData? cell = tt.findCell(row, day);
     final List<CourseEntry> active = cell == null
         ? <CourseEntry>[]
-        : cell.entries.where((CourseEntry e) => e.isActiveInWeek(week)).toList();
+        : cell.entries
+            .where((CourseEntry e) => e.isActiveInWeek(week))
+            .toList();
 
-    // 这一格分给每门课的高度：行高减去上下 padding 与卡片间距后按门数均分。
-    // 同格有两门课（单周 + 双周）时各得一半 —— 这是必须支持的常见情形。
-    const double cellPad = 1.5;
-    final double innerH = (rowH - cellPad * 2).clamp(0.0, 9999.0);
+    const double cellPad = 1.0;
+    final double innerH = (rowH - 3 - cellPad * 2).clamp(0.0, 9999.0);
     final double perCourse = active.isEmpty
         ? innerH
-        : ((innerH - 2.0 * (active.length - 1)) / active.length)
+        : ((innerH - 3.0 * (active.length - 1)) / active.length)
             .clamp(0.0, 9999.0);
-    // 卡片内容可用宽度：列宽减去左右 padding(5*2) 与 margin
-    final double innerW = (colW - 10 - cellPad * 2).clamp(0.0, 9999.0);
+    final double innerW =
+        (colW - (wide ? 19.5 : 13.5) - cellPad * 2).clamp(0.0, 9999.0);
 
     return GestureDetector(
       onTap: () => _openEditor(row, day),
-      // 关键：必须有 `behavior: opaque`。
-      // `GestureDetector` 默认是 `deferToChild`，而空白格的子节点是
-      // `SizedBox.expand()`（无内容、无背景）—— 它不参与命中测试，
-      // 于是整格对点击「透明」，tap 直接穿透过去，编辑框永远打不开。
-      // 空白格不画边框也不填色（参照成熟课表 App 的干净底），
-      // 但**依然可点**：点空白格即可新增课程。
       behavior: HitTestBehavior.opaque,
       child: Padding(
         padding: const EdgeInsets.all(cellPad),
         child: active.isEmpty
             ? const SizedBox.expand()
-            // 多门课（单周课 + 双周课）同格时必须都看到，用 Expanded 均分格高
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -1095,6 +1128,7 @@ class _SchedulePageState extends State<SchedulePage> {
                         availH: perCourse,
                         innerW: innerW,
                         showMeta: roomy,
+                        wide: wide,
                       ),
                     ),
                 ],
@@ -1103,13 +1137,7 @@ class _SchedulePageState extends State<SchedulePage> {
     );
   }
 
-  /// 课程卡：**实心彩底 + 白字**（参照版式）。
-  ///
-  /// 内容是**可收缩**的 —— 全部走 `maxLines + ellipsis`，外面再套 `ClipRect`：
-  /// 格子再小也只是少显示，不会溢出（溢出条会破坏「固定一屏」的前提），
-  /// 更不会撑破行高。
-  ///
-  /// 单双周徽标贴在**卡片底部**（参照版式的位置）：它是对整门课的限定，
+  /// 纸签课程卡：浅色纸底 + 墨色字 + 左侧一道颜料墨条。
   Widget _courseCard(
     CourseEntry e, {
     required double nameFs,
@@ -1117,17 +1145,20 @@ class _SchedulePageState extends State<SchedulePage> {
     required double availH,
     required double innerW,
     required bool showMeta,
+    required bool wide,
   }) {
-    final List<Color> colors = CoursePalette.of(e.courseName);
-    final Color fill = colors[0];
+    final bool dark = context.isDark;
+    final List<Color> colors = CoursePalette.of(e.courseName, dark: dark);
+    final Color tint = colors[0];
     final Color fg = colors[1];
-    final String place = e.campus.isEmpty
-        ? e.room
-        : (e.room.isEmpty ? '' : '${e.room}(${e.campus})');
+    final Color bar = colors[2];
     final String parity = e.parityText();
+    final String place = wide
+        ? (e.teacher.isNotEmpty
+            ? '${e.teacher} · ${e.room.isNotEmpty ? e.room : e.campus}'
+            : (e.room.isNotEmpty ? e.room : e.campus))
+        : (e.room.isNotEmpty ? e.room : e.campus);
 
-    // 用**真实文本度量**决定显示几行，而不是估算 —— 估算必然低估，
-    // 矮屏（横屏）上会撑破格子并报 overflow。见 model/card_layout.dart。
     final CardPlan plan = planCard(
       availH: availH,
       innerW: innerW,
@@ -1136,17 +1167,29 @@ class _SchedulePageState extends State<SchedulePage> {
       hasParity: parity.isNotEmpty,
       nameFs: nameFs,
       metaFs: metaFs,
-      maxNameLines: 6,
-      // 传入真实文字缩放：无障碍大字号下同一段文字占更多行，
-      // 按 1.0 度量会低估，进而撑破格子。
+      maxNameLines: wide ? 4 : 5,
       textScaler: MediaQuery.textScalerOf(context),
     );
 
-    // 注意：这里**不能**用 `Spacer`。
-    // Spacer 是 Expanded，需要**有界的**父高度；而下面兜底用的 OverflowBox
-    // 会放开高度约束 → Spacer 吃掉无限空间，把文字挤出裁剪区，
-    // 表现为「有单双周徽标的卡片整张空白」。改用 spaceBetween：
-    // 在有界高度里效果与 Spacer 相同（首行贴顶、徽标贴底），且不依赖 flex。
+    final Widget tag = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1.5),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(color: fg.withValues(alpha: 0.6)),
+      ),
+      child: Text(
+        parity,
+        maxLines: 1,
+        style: TextStyle(
+          fontSize: (metaFs - 1.2).clamp(6.5, 12.0),
+          height: 1.0,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.3,
+          color: fg.withValues(alpha: 0.88),
+        ),
+      ),
+    );
+
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1157,88 +1200,165 @@ class _SchedulePageState extends State<SchedulePage> {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
             fontSize: nameFs,
-            height: 1.15,
-            fontWeight: FontWeight.w700,
+            height: 1.16,
+            fontWeight: FontWeight.w800,
+            letterSpacing: wide ? -0.2 : -0.1,
             color: fg,
           ),
         ),
-        if (plan.metaLines > 0 && place.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 1),
-          // 允许折行：参照实现在窄卡片里把「@7-120(章丘)」折成两行，
-          // 直接省略会让「@7-120」看起来就是完整教室。
-          Text(
-            '@$place',
-            maxLines: plan.metaLines,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: metaFs,
-              height: 1.15,
-              fontWeight: FontWeight.w500,
-              color: fg.withValues(alpha: 0.92),
-            ),
+        if (plan.showParity || (plan.metaLines > 0 && place.isNotEmpty))
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (plan.showParity) tag,
+              if (plan.metaLines > 0 && place.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: plan.showParity ? 2 : 0),
+                  child: Text(
+                    place,
+                    maxLines: plan.metaLines,
+                    overflow: TextOverflow.ellipsis,
+                    style: wide
+                        ? TextStyle(
+                            fontSize: metaFs,
+                            height: 1.25,
+                            fontWeight: FontWeight.w600,
+                            color: fg.withValues(alpha: 0.9),
+                          )
+                        : _mono(
+                            size: metaFs,
+                            weight: FontWeight.w600,
+                            color: fg.withValues(alpha: 0.86),
+                            height: 1.15,
+                          ),
+                  ),
+                ),
+            ],
           ),
-        ],
-        // 单双周推到底部（参照版式位置）：它是对整门课的限定，
-        // 用 Spacer 推到最下，免得与「课名→教室」的阅读顺序打架。
-        if (plan.showParity) ...<Widget>[
-          Text(
-            parity,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: metaFs,
-              height: 1.15,
-              fontWeight: FontWeight.w600,
-              color: fg.withValues(alpha: 0.95),
-            ),
-          ),
-        ],
       ],
     );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
       decoration: BoxDecoration(
-        color: fill,
-        borderRadius: BorderRadius.circular(8),
-        // 本地手改的课加一圈描边，与服务器数据区分。
-        // 描边用白色半透明 —— 在实心彩底上才看得出来。
+        color: tint,
+        borderRadius: BorderRadius.circular(7),
         border: e.local
-            ? Border.all(
-                color: Colors.white.withValues(alpha: 0.85), width: 1.2)
-            : null,
+            ? Border.all(color: bar, width: 1.3)
+            : (dark
+                ? Border.all(color: Colors.white.withValues(alpha: 0.05))
+                : null),
       ),
-      // 兜底：`planCard` 的度量基于「标准字体缩放」，而用户可能开了
-      // 无障碍大字号 —— 此时真实排版会比度量结果高。用 OverflowBox 放开
-      // 高度约束再配 ClipRect 裁剪，**最坏也只是少显示一行**，
-      // 而不是画面上出现黄黑 overflow 警告条（那会破坏「固定一屏」的观感）。
-      child: ClipRect(
-        child: OverflowBox(
-          alignment: Alignment.topLeft,
-          maxHeight: double.infinity,
-          minHeight: 0,
-          child: body,
+      clipBehavior: Clip.antiAlias,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Container(width: wide ? 3.5 : 2.5, color: bar),
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                wide ? 7 : 5,
+                wide ? 7 : 5,
+                wide ? 6 : 3,
+                wide ? 6 : 4,
+              ),
+              child: ClipRect(
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  maxHeight: double.infinity,
+                  minHeight: 0,
+                  child: body,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 备注：左侧朱砂短线 + 「备注」标签 + 正文（完整展示，不截断）。
+  Widget _remarkBox(String remark) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 3, 14, 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: 2.5,
+            height: 12,
+            margin: const EdgeInsets.only(top: 2, right: 7),
+            color: context.brandColor,
+          ),
+          Text(
+            '备注',
+            style: TextStyle(
+              fontSize: 10,
+              height: 1.4,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+              color: context.textSecondary,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              remark,
+              style: TextStyle(
+                fontSize: 9.5,
+                height: 1.5,
+                color: context.textTertiary,
+              ),
+            ),
+          ),
+          if (_tt?.edited ?? false) ...<Widget>[
+            const SizedBox(width: 6),
+            _editedChip(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 「已修改」恢复入口（低频小标签，点它 = 恢复为服务器数据）。
+  Widget _editedChip() {
+    return GestureDetector(
+      onTap: _confirmReset,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: context.brandColor),
+        ),
+        child: Text(
+          '已修改',
+          style: TextStyle(
+            fontSize: 10,
+            height: 1.4,
+            fontWeight: FontWeight.w700,
+            color: context.brandColor,
+          ),
         ),
       ),
     );
   }
 
-  /// 底部提示条。
-  ///
-  /// **只在一件事真的需要用户处理时才出现**：没设开学日期 → 无法定位当前周。
-  /// 其余情况整条不渲染。
-  ///
-  /// 去掉了原先常驻的两句：「当前第 N 周」与「点击课程可编辑」——
-  /// 前者在周次选择器上已经能看到，后者是操作提示而非状态；
-  /// 常驻显示只是平白占掉一行高度、天天看同一句话。
+  Widget _editedOnlyStrip() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 3, 14, 6),
+      child: Align(alignment: Alignment.centerLeft, child: _editedChip()),
+    );
+  }
+
+  /// 底部提示条：只在真的没设开学日期时出现。
   Widget _footer() {
-    if (_displayWeek() > 0) {
+    if (_displayWeek() > 0 || _app.semesterStart.isNotEmpty) {
       return const SizedBox.shrink();
     }
     return Container(
       width: double.infinity,
-      // 与表格同色号（整页统一底色）
-      color: context.schedBgColor,
       padding: const EdgeInsets.symmetric(horizontal: Gaps.page, vertical: 8),
       child: Text(
         '未设置开学日期，无法自动定位当前周',
@@ -1246,4 +1366,705 @@ class _SchedulePageState extends State<SchedulePage> {
       ),
     );
   }
+}
+
+// ==================== 周次选择方格弹层 ====================
+
+class _WeekPickerSheet extends StatefulWidget {
+  const _WeekPickerSheet({required this.current, required this.currentWeek});
+
+  /// 当前生效的周次取值（kWeekAuto / kWeekAll / 'N'）
+  final String current;
+
+  /// 今天实际处在第几周（0 = 算不出）
+  final int currentWeek;
+
+  @override
+  State<_WeekPickerSheet> createState() => _WeekPickerSheetState();
+}
+
+class _WeekPickerSheetState extends State<_WeekPickerSheet> {
+  late String _pending = widget.current;
+
+  String _describe(String v) {
+    if (v == kWeekAuto) {
+      return widget.currentWeek > 0
+          ? '跟随本周（第 ${widget.currentWeek} 周）'
+          : '跟随本周';
+    }
+    if (v == kWeekAll) {
+      return '全部周次';
+    }
+    return '第 $v 周';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double bottom = MediaQuery.paddingOf(context).bottom;
+    final int cw = widget.currentWeek;
+    return Container(
+      decoration: BoxDecoration(
+        color: context.schedBgColor,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      padding: EdgeInsets.fromLTRB(18, 10, 18, 16 + bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 38,
+            height: 4,
+            decoration: BoxDecoration(
+              color: context.textTertiary.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Text(
+                '选择周次',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: context.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                'WEEK · $kMaxWeeks',
+                style: _mono(
+                  size: 9.5,
+                  color: context.textTertiary,
+                  letterSpacing: 1.4,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _modeRow(
+            selected: _pending == kWeekAuto,
+            title: '跟随本周',
+            subtitle: '按开学日期自动定位当前周',
+            trailing: _pending == kWeekAuto
+                ? Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: context.brandColor),
+                    ),
+                    child: Text(
+                      '当前',
+                      style: TextStyle(
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.6,
+                        color: context.brandColor,
+                      ),
+                    ),
+                  )
+                : null,
+            onTap: () => setState(() => _pending = kWeekAuto),
+          ),
+          const SizedBox(height: 8),
+          _modeRow(
+            selected: _pending == kWeekAll,
+            title: '全部周次',
+            subtitle: '不按周过滤，显示整学期课程',
+            onTap: () => setState(() => _pending = kWeekAll),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              Text(
+                '指定周次',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.4,
+                  color: context.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Container(height: 1, color: context.dividerColor)),
+              const SizedBox(width: 10),
+              Text(
+                '1 — $kMaxWeeks',
+                style: _mono(size: 9, color: context.textTertiary, letterSpacing: 0.6),
+              ),
+            ],
+          ),
+          const SizedBox(height: 9),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            itemCount: kMaxWeeks,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 6,
+              crossAxisSpacing: 7,
+              mainAxisSpacing: 7,
+              childAspectRatio: 1.24,
+            ),
+            itemBuilder: (BuildContext context, int i) {
+              final int w = i + 1;
+              final bool isNow = cw > 0 && w == cw;
+              final bool selected = _pending == '$w';
+              // 被「指定选中」时朱砂实心；未指定具体周时「本周」格也朱砂实心并标注「本周」
+              final bool highlight = selected || (isNow && !_isNumericPending());
+              final bool past = cw > 0 && w < cw;
+              final Color fg = highlight
+                  ? const Color(0xFFFFF9F0)
+                  : (past ? context.textTertiary : context.textPrimary);
+              return GestureDetector(
+                onTap: () => setState(() => _pending = '$w'),
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: highlight ? context.brandColor : context.surfaceColor,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: highlight
+                          ? context.brandColor
+                          : context.dividerColor,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        '$w',
+                        style: _mono(
+                          size: 13,
+                          weight: highlight ? FontWeight.w700 : FontWeight.w600,
+                          color: fg,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        isNow ? '本周' : '',
+                        style: TextStyle(
+                          fontSize: 7,
+                          height: 1.1,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                          color: highlight
+                              ? const Color(0xCCFFF6EC)
+                              : context.textTertiary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '当前：${_describe(_pending)}',
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: context.textTertiary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          GestureDetector(
+            onTap: () => Navigator.pop(context, _pending),
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              height: 47,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: context.textPrimary,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Text(
+                '完 成',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 2,
+                  color: context.schedBgColor,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool _isNumericPending() => int.tryParse(_pending) != null;
+
+  Widget _modeRow({
+    required bool selected,
+    required String title,
+    required String subtitle,
+    Widget? trailing,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          color: context.surfaceColor,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? context.textPrimary : context.dividerColor,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 18,
+              height: 18,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? context.brandColor : context.textTertiary,
+                  width: 1.6,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: selected
+                  ? Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.brandColor,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 11),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: context.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w500,
+                      color: context.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            ?trailing,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 宽屏「今日」时间线侧栏 ====================
+
+class _TodayPanel extends StatelessWidget {
+  const _TodayPanel({required this.tt, required this.week});
+
+  final Timetable tt;
+
+  /// 过滤周次（0 = 全部）
+  final int week;
+
+  @override
+  Widget build(BuildContext context) {
+    final DateTime now = DateTime.now();
+    final int dow = now.weekday - 1;
+    final int nowMin = now.hour * 60 + now.minute;
+    final AppState app = AppState.instance;
+
+    // 今天这一列在该周次下激活的课程（按节次顺序）
+    final List<_AgendaItem> items = <_AgendaItem>[];
+    for (int r = 0; r < kSectionRows; r++) {
+      final CellData? cell = tt.findCell(r, dow);
+      if (cell == null) continue;
+      final SectionTime? st = SectionTimeStore.at(r);
+      if (st == null) continue;
+      for (final CourseEntry e in cell.entries) {
+        if (e.courseName.isEmpty || !e.isActiveInWeek(week)) continue;
+        items.add(_AgendaItem(e, st));
+      }
+    }
+    int nextIdx = -1;
+    for (int i = 0; i < items.length; i++) {
+      final int endMin = items[i].st.endMinutes();
+      if (endMin < 0 || endMin > nowMin) {
+        nextIdx = i;
+        break;
+      }
+    }
+
+    // 统计：本周课次（按当前查看周）/ 本学期课程（去重）/ 剩余周数
+    final int statWeek = week > 0 ? week : app.currentWeek;
+    int weekCount = 0;
+    final Set<String> names = <String>{};
+    for (final CellData c in tt.cells) {
+      for (final CourseEntry e in c.entries) {
+        if (e.courseName.isEmpty) continue;
+        names.add(e.courseName);
+        if (e.isActiveInWeek(statWeek)) weekCount++;
+      }
+    }
+    final int total = (() {
+      final SemesterInfo? info = SemesterCalendarService.current;
+      if (info != null && info.code == tt.semester && info.totalWeeks > 0) {
+        return info.totalWeeks;
+      }
+      return kMaxWeeks;
+    })();
+    final int remain = app.currentWeek > 0
+        ? (total - app.currentWeek).clamp(0, total)
+        : 0;
+
+    final double top = MediaQuery.paddingOf(context).top;
+
+    return Container(
+      width: 282,
+      padding: EdgeInsets.fromLTRB(18, top + 18, 16, 12),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          context.textPrimary.withValues(alpha: 0.02),
+          context.schedBgColor,
+        ),
+        border: Border(left: BorderSide(color: context.dividerColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            'TODAY · 今日',
+            style: _mono(size: 9, color: context.textTertiary, letterSpacing: 1.6),
+          ),
+          const SizedBox(height: 5),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Text(
+                '${now.month} 月 ${now.day} 日',
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
+                  color: context.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '星期${kWeekdayLabels[dow].replaceFirst('星期', '')}',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: context.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (items.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                '今天没有课',
+                style: TextStyle(fontSize: 12, color: context.textTertiary),
+              ),
+            )
+          else
+            for (int i = 0; i < items.length; i++)
+              _agendaRow(context, items[i], i == nextIdx, nowMin),
+          Container(height: 1, color: context.dividerColor, margin: const EdgeInsets.symmetric(vertical: 12)),
+          Row(
+            children: <Widget>[
+              Text(
+                '学期进度',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.4,
+                  color: context.textSecondary,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                app.currentWeek > 0
+                    ? '第 ${app.currentWeek} / $total 周'
+                    : '共 $total 周',
+                style: _mono(size: 9, color: context.textTertiary, letterSpacing: 0.4),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 10,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                for (int i = 1; i <= total; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 1.1),
+                      child: Container(
+                        height: i == app.currentWeek ? 9 : 3,
+                        decoration: BoxDecoration(
+                          color: i == app.currentWeek
+                              ? context.brandColor
+                              : (app.currentWeek > 0 && i < app.currentWeek
+                                  ? context.textTertiary.withValues(alpha: 0.55)
+                                  : context.dividerColor),
+                          borderRadius:
+                              BorderRadius.circular(i == app.currentWeek ? 1.5 : 1),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.only(top: 10),
+            decoration: BoxDecoration(
+              border: Border(top: BorderSide(color: context.dividerColor)),
+            ),
+            child: Row(
+              children: <Widget>[
+                _stat(context, '$weekCount', '本周课次'),
+                _stat(context, '${names.length}', '本学期课程'),
+                _stat(context, '$remain', '剩余周数'),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (tt.remark.isNotEmpty)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Container(
+                  width: 2.5,
+                  height: 11,
+                  margin: const EdgeInsets.only(top: 2, right: 7),
+                  color: context.brandColor,
+                ),
+                Text(
+                  '备注',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.2,
+                    color: context.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    tt.remark,
+                    style: TextStyle(
+                      fontSize: 9,
+                      height: 1.6,
+                      color: context.textTertiary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          const Spacer(),
+          Text(
+            '左右滑动课表切换周次',
+            style: TextStyle(fontSize: 9, color: context.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stat(BuildContext context, String value, String label) {
+    return Expanded(
+      child: Column(
+        children: <Widget>[
+          Text(
+            value,
+            style: _mono(
+              size: 19,
+              weight: FontWeight.w700,
+              color: context.textPrimary,
+              letterSpacing: -1,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 8.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: context.textTertiary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _agendaRow(BuildContext context, _AgendaItem it, bool isNext, int nowMin) {
+    final bool done = it.st.endMinutes() >= 0 && it.st.endMinutes() <= nowMin;
+    final String place = <String>[
+      if (it.e.room.isNotEmpty) it.e.room,
+      if (it.e.campus.isNotEmpty) it.e.campus,
+      if (it.e.teacher.isNotEmpty) it.e.teacher,
+    ].join(' · ');
+    final String parity = it.e.parityText();
+
+    final Widget timeCol = SizedBox(
+      width: 42,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            it.st.start,
+            style: _mono(
+              size: 11.5,
+              weight: FontWeight.w700,
+              color: context.textPrimary,
+              letterSpacing: -0.2,
+            ),
+          ),
+          Text(
+            it.st.end,
+            style: _mono(size: 8.5, weight: FontWeight.w500, color: context.textTertiary),
+          ),
+        ],
+      ),
+    );
+
+    final Widget bodyCol = Expanded(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            parity.isEmpty ? it.e.courseName : '${it.e.courseName}  $parity',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.3,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.1,
+              color: context.textPrimary,
+            ),
+          ),
+          if (place.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                place,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: context.textTertiary,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    Widget tag(String text, {bool hot = false}) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(4),
+            color: hot ? context.brandColor : null,
+            border: hot ? null : Border.all(color: context.dividerColor),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(
+              fontSize: 8,
+              height: 1.2,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: hot ? const Color(0xFFFFF6EC) : context.textTertiary,
+            ),
+          ),
+        );
+
+    if (isNext) {
+      return Container(
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.fromLTRB(10, 9, 9, 9),
+        decoration: BoxDecoration(
+          color: context.surfaceColor,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: context.dividerColor),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Container(
+              width: 3,
+              height: 34,
+              margin: const EdgeInsets.only(right: 8),
+              decoration: BoxDecoration(
+                color: context.brandColor,
+                borderRadius: BorderRadius.circular(1.5),
+              ),
+            ),
+            timeCol,
+            const SizedBox(width: 8),
+            bodyCol,
+            const SizedBox(width: 4),
+            tag('下一节', hot: true),
+          ],
+        ),
+      );
+    }
+    return Opacity(
+      opacity: done ? 0.5 : 1.0,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: context.dividerColor)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            timeCol,
+            const SizedBox(width: 8),
+            bodyCol,
+            const SizedBox(width: 4),
+            tag(done ? '已上完' : '待上'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AgendaItem {
+  _AgendaItem(this.e, this.st);
+  final CourseEntry e;
+  final SectionTime st;
 }

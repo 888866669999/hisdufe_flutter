@@ -50,12 +50,12 @@ class CardCourse {
   final bool done;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'time': time,
-        'name': name,
-        'room': room,
-        'teacher': teacher,
-        'done': done,
-      };
+    'time': time,
+    'name': name,
+    'room': room,
+    'teacher': teacher,
+    'done': done,
+  };
 }
 
 class CardSnapshot {
@@ -78,14 +78,14 @@ class CardSnapshot {
   final String nextText;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'at': at,
-        'weekday': weekday,
-        'date': date,
-        'week': week,
-        'hasCourse': hasCourse,
-        'courses': courses.map((CardCourse c) => c.toJson()).toList(),
-        'nextText': nextText,
-      };
+    'at': at,
+    'weekday': weekday,
+    'date': date,
+    'week': week,
+    'hasCourse': hasCourse,
+    'courses': courses.map((CardCourse c) => c.toJson()).toList(),
+    'nextText': nextText,
+  };
 
   String encode() => jsonEncode(toJson());
 }
@@ -192,18 +192,23 @@ class CardSnapshotStore {
           if (week > 0 && !(e as dynamic).isActiveInWeek(week)) {
             continue;
           }
-          list.add(CardCourse(
-            time: st.start,
-            name: _str((e as dynamic).courseName),
-            room: _roomOf(e),
-            teacher: _str((e as dynamic).teacher),
-            done: endMin >= 0 && endMin <= nowMin,
-          ));
+          list.add(
+            CardCourse(
+              time: st.start,
+              name: _str((e as dynamic).courseName),
+              room: _roomOf(e),
+              teacher: _str((e as dynamic).teacher),
+              done: endMin >= 0 && endMin <= nowMin,
+            ),
+          );
         }
       }
     }
-    list.sort((CardCourse a, CardCourse b) => SectionTimeStore.toMinutes(a.time)
-        .compareTo(SectionTimeStore.toMinutes(b.time)));
+    list.sort(
+      (CardCourse a, CardCourse b) => SectionTimeStore.toMinutes(
+        a.time,
+      ).compareTo(SectionTimeStore.toMinutes(b.time)),
+    );
     return CardSnapshot(
       at: now.millisecondsSinceEpoch,
       weekday: weekday,
@@ -247,11 +252,15 @@ class CardSnapshotStore {
   ///   "sectionEnds": ["10:00",...], // 每行的**下课**时刻
   ///   "total": 12,                  // 课程总数，仅用于排查
   ///   "days": [                     // 7 个元素，索引 0=周一
-  ///     [ {"name","room","teacher","row","startWeek","endWeek","parity"} ],
+  ///     [ {"name","room","teacher","row","startWeek","endWeek","parity",
+  ///        "ranges"} ],              // ranges 可缺省：多段周次 [[1,5],[7,18]]
   ///     ...
   ///   ]
   /// }
   /// ```
+  ///
+  /// `ranges` 是后加的（教务处调课后周次会变成 `1-5,7-18(周)` 这类多段写法）：
+  /// 卡片侧优先按它过滤，缺省时退回 startWeek/endWeek（老载荷/老缓存兼容）。
   ///
   /// 只放卡片渲染必需的字段：卡片是系统进程里的轻量视图，载荷越小越稳。
   ///
@@ -272,7 +281,10 @@ class CardSnapshotStore {
     }
 
     final List<List<Map<String, dynamic>>> days =
-        List<List<Map<String, dynamic>>>.generate(7, (_) => <Map<String, dynamic>>[]);
+        List<List<Map<String, dynamic>>>.generate(
+          7,
+          (_) => <Map<String, dynamic>>[],
+        );
 
     if (tt != null) {
       for (int dow = 0; dow < 7; dow++) {
@@ -286,7 +298,7 @@ class CardSnapshotStore {
             continue;
           }
           for (final Object? e in entries) {
-            days[dow].add(<String, dynamic>{
+            final Map<String, dynamic> item = <String, dynamic>{
               'name': _str((e as dynamic).courseName),
               'room': _roomOf(e),
               'teacher': _str((e as dynamic).teacher),
@@ -294,7 +306,24 @@ class CardSnapshotStore {
               'startWeek': _int((e as dynamic).startWeek, 1),
               'endWeek': _int((e as dynamic).endWeek, 18),
               'parity': _int((e as dynamic).parity, 0),
-            });
+            };
+            // 多段周次（如 `1-5,7-18`）随载荷下发，卡片自算「今天」时
+            // 与 Dart 端 isActiveInWeek 用同一套区间；没有时退回单段字段。
+            final Object? wr = (e as dynamic).weekRanges;
+            if (wr is List && wr.isNotEmpty) {
+              final List<List<int>> ranges = <List<int>>[];
+              for (final Object? range in wr) {
+                if (range is List && range.length >= 2) {
+                  final int a = _int(range[0], 1);
+                  final int b = _int(range[1], a);
+                  ranges.add(<int>[a, b < a ? a : b]);
+                }
+              }
+              if (ranges.isNotEmpty) {
+                item['ranges'] = ranges;
+              }
+            }
+            days[dow].add(item);
           }
         }
       }
@@ -307,7 +336,10 @@ class CardSnapshotStore {
       'maxWeeks': maxWeeks,
       'sections': sections,
       'sectionEnds': sectionEnds,
-      'total': days.fold<int>(0, (int a, List<Map<String, dynamic>> d) => a + d.length),
+      'total': days.fold<int>(
+        0,
+        (int a, List<Map<String, dynamic>> d) => a + d.length,
+      ),
       'days': days,
     };
   }
@@ -323,12 +355,34 @@ class CardSnapshotStore {
   /// 「页面加载失败」显示在界面上 —— 于是「快照里某个字段是 null」
   /// 这种小事会变成课表顶部一条莫名其妙的错误提示，很难定位。
   /// 所以整个方法体包在 try 里，失败就返回 null。
-  static Future<CardSnapshot?> refresh(dynamic tt, String startMonday) async {
+  static Future<void> _pending = Future<void>.value();
+
+  static Future<T> _enqueue<T>(Future<T> Function() work) {
+    final Future<T> result = _pending.then((_) => work());
+    _pending = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  static Future<CardSnapshot?> refresh(
+    dynamic tt,
+    String startMonday, {
+    bool Function()? isCurrent,
+  }) => _enqueue(() => _refresh(tt, startMonday, isCurrent: isCurrent));
+
+  static Future<CardSnapshot?> _refresh(
+    dynamic tt,
+    String startMonday, {
+    bool Function()? isCurrent,
+  }) async {
     try {
-      if (tt == null) {
+      bool current() => isCurrent?.call() ?? true;
+      if (tt == null || !current()) {
         return null;
       }
       await SectionTimeStore.load();
+      if (!current()) {
+        return null;
+      }
       final CardSnapshot snap = build(tt, startMonday, DateTime.now());
       final String todayEncoded = snap.encode();
       final String weekEncoded = jsonEncode(buildWeek(tt, startMonday));
@@ -348,13 +402,28 @@ class CardSnapshotStore {
       }
 
       // 1) 今日快照：卡片侧的兜底数据源，同时也是设置页要显示的状态
+      if (!current()) {
+        return null;
+      }
       await _saveToWidget(_widgetKey, todayEncoded);
+      if (!current()) {
+        return null;
+      }
       await PrefStore.putText(kKeyCardSnapshot, todayEncoded);
       // 2) 周级快照：卡片优先用它自己算「今天」，跨天/时间段都能自愈
+      if (!current()) {
+        return null;
+      }
       await _saveToWidget(_weekKey, weekEncoded);
+      if (!current()) {
+        return null;
+      }
       // 应用侧留一份，用于「上一次的数据里有没有课」这个判断
       await PrefStore.putText(kKeyCardWeek, weekEncoded);
       // 3) 通知系统重绘
+      if (!current()) {
+        return null;
+      }
       await push();
       return snap;
     } catch (_) {
@@ -429,13 +498,15 @@ class CardSnapshotStore {
       if (cs is List) {
         for (final Object? c in cs) {
           if (c is Map) {
-            courses.add(CardCourse(
-              time: _str(c['time']),
-              name: _str(c['name']),
-              room: _str(c['room']),
-              teacher: _str(c['teacher']),
-              done: c['done'] == true,
-            ));
+            courses.add(
+              CardCourse(
+                time: _str(c['time']),
+                name: _str(c['name']),
+                room: _str(c['room']),
+                teacher: _str(c['teacher']),
+                done: c['done'] == true,
+              ),
+            );
           }
         }
       }
@@ -454,7 +525,9 @@ class CardSnapshotStore {
   }
 
   /// 清空快照（退出登录时用，避免 B 看到 A 的今日课程）
-  static Future<void> clear() async {
+  static Future<void> clear() => _enqueue(_clear);
+
+  static Future<void> _clear() async {
     // 三份都要清：只要留下周级数据，卡片仍能自己算出「今天有课」，
     // 于是换了账号还显示上一个人的课表。应用侧的副本也要清，
     // 否则「上一次有没有课」的判断会把下一个账号的第一张空表挡住。

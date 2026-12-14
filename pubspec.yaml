@@ -1,7 +1,7 @@
 name: hisdufe_jw
 description: 山东财经大学强智教务系统客户端（Android · 手机/平板/折叠屏）
 publish_to: 'none'
-version: 1.0.1+1000001
+version: 1.2.0+1002000
 
 environment:
   sdk: ^3.12.2
