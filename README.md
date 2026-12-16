@@ -15,7 +15,7 @@ Flutter · Android（手机 / 平板 / 折叠屏）· 强智教务系统
 [![Tests](https://img.shields.io/badge/tests-337%20passed-2F6B61)](#)
 [![License](https://img.shields.io/badge/License-MIT-211D17.svg)](LICENSE)
 
-[界面预览](#-界面预览) · [功能一览](#-功能一览) · [v1.2 更新](#-v12-纸墨课表) · [更新日志](CHANGELOG.md) · [构建运行](#-构建与运行) · [Star 趋势](#-star-趋势)
+**[项目主页](https://888866669999.github.io/hisdufe_flutter/site/)** · [界面预览](#-界面预览) · [功能一览](#-功能一览) · [v1.2 更新](#-v12-纸墨课表) · [更新日志](CHANGELOG.md) · [构建运行](#-构建与运行) · [Star 趋势](#-star-趋势)
 
 </div>
 

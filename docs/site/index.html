@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hi山财 · 山东财经大学教务客户端 · 纸墨课表</title>
+<meta name="description" content="hi山财 —— 面向山东财经大学学生的第三方开源教务客户端（Flutter / Android）。纸墨课表、成绩、培养方案、通选课、空教室、校历作息、桌面卡片与上课提醒。只读查询，数据只留在本机。">
+<meta name="theme-color" content="#F4EFE4">
+<meta property="og:title" content="hi山财 · 山东财经大学教务客户端 · 纸墨课表">
+<meta property="og:description" content="把课表做成一本随身周计划手账。只读查询教务系统，数据只留在你的设备上。">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23C0432C'/%3E%3Ctext x='32' y='45' font-size='38' font-family='serif' font-weight='900' text-anchor='middle' fill='%23FDF6EC'%3E%E8%B4%A2%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<a class="skip" href="#main">跳到主要内容</a>
+
+<header class="site-header" id="siteHeader">
+  <div class="wrap header-inner">
+    <a class="brand" href="#top" aria-label="hi山财 首页">
+      <span class="seal" aria-hidden="true">财</span>
+      <span class="brand-text">
+        <b>hi山财</b>
+        <span class="mono">Paper &amp; Ink · v1.2</span>
+      </span>
+    </a>
+    <nav class="nav" aria-label="主导航">
+      <a href="#features">功能</a>
+      <a href="#gallery">界面</a>
+      <a href="#release">下载</a>
+      <a href="#build">构建</a>
+      <a href="#privacy">隐私</a>
+      <a class="nav-gh" href="https://github.com/888866669999/hisdufe_flutter" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ================= hero ================= -->
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="eyebrow">山东财经大学 · 强智教务系统 · 第三方开源客户端</div>
+        <h1>把课表做成一本<br><em>随身周计划手账</em></h1>
+        <p class="lead">
+          <b>hi山财</b> 是面向山东财经大学学生的第三方开源教务 Android 客户端。以<b>只读</b>方式查询你本人账号的教务数据，把课表、成绩、培养方案、通选课、空教室与校历作息收进一屏<b>「纸墨课表」</b>；桌面卡片与上课提醒随行，离线可用，数据只留在你的设备上。
+        </p>
+        <ul class="badges">
+          <li><b>Flutter</b> 3.44</li>
+          <li><b>Android</b> 7.0+</li>
+          <li><b>v1.2</b> 纸墨课表</li>
+          <li><b>337</b> 测试用例</li>
+          <li><b>MIT</b> 开源</li>
+        </ul>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/888866669999/hisdufe_flutter/releases/tag/1.2" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 11l5 5 5-5M4 20h16"/></svg>
+            下载 v1.2
+          </a>
+          <a class="btn btn-ghost" href="#gallery">查看界面预览</a>
+          <a class="btn btn-ghost" href="https://github.com/888866669999/hisdufe_flutter" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 2.2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.93.36.31.68.92.68 1.85V21c0 .27.18.58.69.48A10 10 0 0 0 12 2.2Z"/></svg>
+            GitHub 仓库
+          </a>
+        </div>
+        <p class="hero-note">
+          第三方个人开源客户端，与山东财经大学无隶属关系。仅访问教务系统与学校官网、只读查询、低频请求；不向任何第三方发送数据。
+        </p>
+      </div>
+
+      <div class="hero-visual">
+        <div class="hero-stamp" aria-hidden="true">本周</div>
+        <div class="device device-hero">
+          <img src="../design/shots/01-timetable.png" width="816" height="1724" alt="纸墨课表界面：第 17 周整周课表（虚构示例学生、课程与教师）">
+        </div>
+        <div class="float-card float-colors" aria-hidden="true">
+          <b>颜色即科目</b>
+          <span>8 种课程颜料 · 同课同色</span>
+          <div class="pig-dots">
+            <i style="background:#3C5D88"></i><i style="background:#B54A2E"></i><i style="background:#A47A2B"></i><i style="background:#2F6F61"></i>
+            <i style="background:#844C70"></i><i style="background:#435A75"></i><i style="background:#93703F"></i><i style="background:#66833F"></i>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= facts ================= -->
+  <div class="facts" aria-label="项目概览">
+    <div class="wrap facts-inner">
+      <div class="fact"><b>v1.2</b><span>纸墨课表重设计</span></div>
+      <div class="fact"><b>337</b><span>单元测试全部通过</span></div>
+      <div class="fact"><b>8 <span class="unit">种</span></b><span>课程颜料 · 纸签分色</span></div>
+      <div class="fact"><b>2 <span class="unit">套</span></b><span>外观：纸墨 / 夜间墨色</span></div>
+      <div class="fact"><b>MIT</b><span>开源许可</span></div>
+    </div>
+  </div>
+
+  <!-- ================= features ================= -->
+  <section class="section" id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="eyebrow">01 — 核心功能</div>
+        <h2>一屏装下<span class="accent">整个学期</span></h2>
+        <p>从登录到查成绩、找空教室，全部围绕「本人账号的日常学习」设计。数据来自学校教务系统与官网公开页面，本应用只做解析、整理与展示。</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature" style="--pig:#3C5D88">
+          <div class="feature-top"><span class="idx">01</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M7.5 13.5h3M13.5 13.5h3M7.5 17h3"/></svg></span></div>
+          <h3>课表</h3>
+          <p>整周固定一屏（7 天 × 5 节），纸签分色、同一门课同色；左右滑切换周次，周次 / 单双周过滤；本地缓存支持增删改，随时可「恢复为服务器数据」。</p>
+          <ul class="tags"><li>左右滑切周</li><li>单双周</li><li>本地增删改</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#B54A2E">
+          <div class="feature-top"><span class="idx">02</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V4M4 20h16"/><path d="M8.5 16v-5M12.5 16V7M16.5 16v-3"/></svg></span></div>
+          <h3>成绩</h3>
+          <p>按学期筛选与搜索，客户端汇总总学分与加权绩点；课程账目沿用课表同色纸签，学分、绩点用等宽数字对齐。</p>
+          <ul class="tags"><li>学期筛选</li><li>搜索</li><li>加权绩点</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#A47A2B">
+          <div class="feature-top"><span class="idx">03</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg></span></div>
+          <h3>培养方案</h3>
+          <p>课程概览（门数 / 总学分 / 总学时）+ 按体系分组展示，支持培养方案 PDF 附件下载与按账号分文件的本地缓存。</p>
+          <ul class="tags"><li>体系分组</li><li>PDF 下载</li><li>本地缓存</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#2F6F61">
+          <div class="feature-top"><span class="idx">04</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></span></div>
+          <h3>通选课修读</h3>
+          <p>大类 → 具体课程两级查看，呈现各类别修读进度；可自录类别要求学分，按需对照完成情况。</p>
+          <ul class="tags"><li>类别进度</li><li>自录要求学分</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#844C70">
+          <div class="feature-top"><span class="idx">05</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15"/><circle cx="14.4" cy="12.4" r=".9" fill="currentColor" stroke="none"/></svg></span></div>
+          <h3>空教室查询</h3>
+          <p>按校区 / 教学楼 / 节次 / 周次 / 星期筛选；周次与星期为客户端筛选，切周次不重复联网，离线也可切换查看。</p>
+          <ul class="tags"><li>多条件筛选</li><li>客户端筛选</li><li>离线可切</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#435A75">
+          <div class="feature-top"><span class="idx">06</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><circle cx="12" cy="14.6" r="2.4"/><path d="M12 13v1.8l1.2 1"/></svg></span></div>
+          <h3>校历与作息</h3>
+          <p>校历由教务系统「教学周历」实时生成，随学年自动更新；自绘月历标出每个教学日的周次；作息表取自学校官网公开页面。</p>
+          <ul class="tags"><li>实时生成</li><li>自绘月历</li><li>官网作息</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#93703F">
+          <div class="feature-top"><span class="idx">07</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="6.5" y="6.5" width="11" height="5" rx="1.2"/><path d="M6.5 15h5M6.5 17.5h8"/></svg></span></div>
+          <h3>桌面卡片</h3>
+          <p>Android App Widget：主应用写入整周快照，卡片自行推算「今天」并展示当日课程；跨天自愈闹钟保证日期切换后仍显示正确课表。</p>
+          <ul class="tags"><li>整周快照</li><li>推算今天</li><li>跨天自愈</li></ul>
+        </article>
+
+        <article class="feature" style="--pig:#66833F">
+          <div class="feature-top"><span class="idx">08</span><span class="feature-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 9a6 6 0 1 0-12 0c0 6-2.5 7-2.5 7h17S18 15 18 9Z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg></span></div>
+          <h3>上课提醒</h3>
+          <p>本地通知由系统 AlarmManager 托管，应用关闭仍可触发；可设置提前提醒分钟数，按课表与调课周次同步更新，不使用精确闹钟权限。</p>
+          <ul class="tags"><li>本地通知</li><li>提前分钟</li><li>调课同步</li></ul>
+        </article>
+      </div>
+
+      <div class="extras" aria-label="更多细节">
+        <div class="extra">
+          <b>单屏登录</b>
+          <span>学号、密码、验证码同屏一次提交；验证码本机 ONNX 识别（实测 ≈92%）并自动填入，不静默提交。</span>
+        </div>
+        <div class="extra">
+          <b>学籍卡片</b>
+          <span>「我的」页分组展示学籍信息；证件号、考生号、银行卡号等高敏感字段在展示与缓存前过滤。</span>
+        </div>
+        <div class="extra">
+          <b>纸墨 · 夜间墨色</b>
+          <span>暖纸底、墨色字，朱砂只标「此刻 / 主操作」；深色主题随系统切换，8 种课程颜料全应用一致。</span>
+        </div>
+        <div class="extra">
+          <b>平板横屏</b>
+          <span>可用宽度 ≥ 940dp 启用三栏：88dp 墨线导航轨、宽课格（教师 · 教室 · 单双周）与「今日」时间线侧栏。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= gallery ================= -->
+  <section class="section section-alt" id="gallery">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="eyebrow">02 — 界面预览</div>
+        <h2>纸墨课表，<span class="accent">日与夜</span></h2>
+        <p>以下均为演示用例：虚构的示例学生、课程、教师与成绩，按实机版式绘制。点击任意截图可放大查看。</p>
+      </div>
+
+      <h3 class="gal-sub"><span class="dot"></span>手机 · 纸墨（浅色）</h3>
+      <div class="shot-grid">
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/01-timetable.png" data-title="课表 · 纸墨" data-desc="第 17 周，今天整列浅朱砂">
+            <div class="device"><img src="../design/shots/01-timetable.png" width="816" height="1724" loading="lazy" alt="课表 · 纸墨：第 17 周整周课表，虚构示例课程"></div>
+          </button>
+          <figcaption><span class="cap-idx">01</span><div><b>课表 · 纸墨</b><span>第 17 周，今天整列浅朱砂</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/02-week-picker.png" data-title="周次选择" data-desc="跟随本周 / 全部 / 1–30 周方格">
+            <div class="device"><img src="../design/shots/02-week-picker.png" width="816" height="1724" loading="lazy" alt="周次选择弹层：跟随本周、全部周次与 1–30 周方格"></div>
+          </button>
+          <figcaption><span class="cap-idx">02</span><div><b>周次选择</b><span>跟随本周 / 全部 / 1–30 周方格</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/03-scores.png" data-title="成绩单" data-desc="示例数据 · 学期筛选与加权汇总">
+            <div class="device"><img src="../design/shots/03-scores.png" width="816" height="1724" loading="lazy" alt="成绩单界面：虚构示例成绩、学分与加权绩点"></div>
+          </button>
+          <figcaption><span class="cap-idx">03</span><div><b>成绩单</b><span>示例数据 · 学期筛选与加权汇总</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/04-calendar.png" data-title="校历与作息" data-desc="每格带第 N 周小注">
+            <div class="device"><img src="../design/shots/04-calendar.png" width="816" height="1724" loading="lazy" alt="校历与作息界面：自绘月历，每格标注教学周次"></div>
+          </button>
+          <figcaption><span class="cap-idx">04</span><div><b>校历与作息</b><span>每格带第 N 周小注</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/05-profile.png" data-title="我的" data-desc="虚构示例学生">
+            <div class="device"><img src="../design/shots/05-profile.png" width="816" height="1724" loading="lazy" alt="我的页界面：虚构示例学生的学籍卡片与设置项"></div>
+          </button>
+          <figcaption><span class="cap-idx">05</span><div><b>我的</b><span>虚构示例学生</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/06-classrooms.png" data-title="空教室" data-desc="松绿=空闲 / 划线=有课">
+            <div class="device"><img src="../design/shots/06-classrooms.png" width="816" height="1724" loading="lazy" alt="空教室查询界面：松绿表示空闲，划线表示有课"></div>
+          </button>
+          <figcaption><span class="cap-idx">06</span><div><b>空教室</b><span>松绿=空闲 / 划线=有课</span></div></figcaption>
+        </figure>
+      </div>
+
+      <h3 class="gal-sub night"><span class="dot"></span>手机 · 夜间墨色（深色，跟随系统）</h3>
+      <div class="shot-grid">
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/07-night-timetable.png" data-title="课表 · 夜间墨色" data-desc="跟随系统深色">
+            <div class="device"><img src="../design/shots/07-night-timetable.png" width="816" height="1724" loading="lazy" alt="夜间墨色课表界面：暖炭底、骨白字与提亮朱砂"></div>
+          </button>
+          <figcaption><span class="cap-idx">07</span><div><b>课表 · 夜间墨色</b><span>跟随系统深色</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/08-night-week-picker.png" data-title="夜间 · 周次选择" data-desc="周次方格弹层">
+            <div class="device"><img src="../design/shots/08-night-week-picker.png" width="816" height="1724" loading="lazy" alt="夜间墨色周次选择弹层"></div>
+          </button>
+          <figcaption><span class="cap-idx">08</span><div><b>夜间 · 周次选择</b><span>周次方格弹层</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/09-night-scores.png" data-title="夜间 · 成绩单" data-desc="示例数据">
+            <div class="device"><img src="../design/shots/09-night-scores.png" width="816" height="1724" loading="lazy" alt="夜间墨色成绩单界面"></div>
+          </button>
+          <figcaption><span class="cap-idx">09</span><div><b>夜间 · 成绩单</b><span>示例数据</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/10-night-calendar.png" data-title="夜间 · 校历与作息" data-desc="自绘月历">
+            <div class="device"><img src="../design/shots/10-night-calendar.png" width="816" height="1724" loading="lazy" alt="夜间墨色校历与作息界面"></div>
+          </button>
+          <figcaption><span class="cap-idx">10</span><div><b>夜间 · 校历与作息</b><span>自绘月历</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/11-night-profile.png" data-title="夜间 · 我的" data-desc="虚构示例学生">
+            <div class="device"><img src="../design/shots/11-night-profile.png" width="816" height="1724" loading="lazy" alt="夜间墨色我的页界面"></div>
+          </button>
+          <figcaption><span class="cap-idx">11</span><div><b>夜间 · 我的</b><span>虚构示例学生</span></div></figcaption>
+        </figure>
+        <figure class="shot">
+          <button type="button" class="shot-btn" data-full="../design/shots/12-night-classrooms.png" data-title="夜间 · 空教室" data-desc="松绿=空闲 / 划线=有课">
+            <div class="device"><img src="../design/shots/12-night-classrooms.png" width="816" height="1724" loading="lazy" alt="夜间墨色空教室查询界面"></div>
+          </button>
+          <figcaption><span class="cap-idx">12</span><div><b>夜间 · 空教室</b><span>松绿=空闲 / 划线=有课</span></div></figcaption>
+        </figure>
+      </div>
+
+      <h3 class="gal-sub"><span class="dot"></span>平板横屏 · 1280 × 800</h3>
+      <div class="tablet-grid">
+        <figure class="tablet-card">
+          <button type="button" class="shot-btn" data-full="../design/shots/13-tablet-timetable.png" data-title="平板横屏 · 课表" data-desc="左：导航轨；中：宽课格；右：今日时间线 + 学期进度">
+            <div class="device"><img src="../design/shots/13-tablet-timetable.png" width="2624" height="1672" loading="lazy" alt="平板横屏课表：左侧导航轨、中部宽课格与右侧今日时间线"></div>
+          </button>
+          <figcaption><span class="cap-idx">13</span><div><b>平板横屏 · 课表</b><span class="desc">左：导航轨；中：宽课格；右：今日时间线 + 学期进度</span></div></figcaption>
+        </figure>
+        <figure class="tablet-card">
+          <button type="button" class="shot-btn" data-full="../design/shots/14-tablet-scores.png" data-title="平板横屏 · 成绩单" data-desc="汇总收据横贯整行，课程账目两列并排">
+            <div class="device"><img src="../design/shots/14-tablet-scores.png" width="2624" height="1672" loading="lazy" alt="平板横屏成绩单：汇总收据横贯整行，课程账目两列并排"></div>
+          </button>
+          <figcaption><span class="cap-idx">14</span><div><b>平板横屏 · 成绩单</b><span class="desc">汇总收据横贯整行，课程账目两列并排</span></div></figcaption>
+        </figure>
+      </div>
+
+      <p class="gal-note">
+        截图取自 <code>docs/design/shots/</code>，全部使用虚构演示数据，不含任何真实账号或个人信息。
+        完整设计看板见 <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/design/redesign-paper-ink.html" target="_blank" rel="noopener">docs/design/redesign-paper-ink.html</a>。
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= release ================= -->
+  <section class="section" id="release">
+    <div class="wrap release-grid">
+      <div class="release-copy">
+        <div class="eyebrow">03 — 版本与下载</div>
+        <h2>v1.2 <span class="serif accent">纸墨课表</span></h2>
+        <p>一次完整的前端重设计 + 一轮系统审查后的修复批次。整周固定一屏不变，装饰做减法，让排版、细线与留白建立秩序。</p>
+        <ul class="changelog-list">
+          <li><b>视觉重设计：</b>纸墨（浅色）/ 夜间墨色（深色）两套主题，暖纸底、墨色字，朱砂只留给「此刻 / 主操作」；移除液态玻璃运行时依赖。</li>
+          <li><b>新手势：</b>课表页左右滑切换周次，其它页面左右滑切换主页面；周次选择改为「跟随本周 / 全部周次 + 1–30 周方格」弹层。</li>
+          <li><b>单屏登录：</b>学号、密码、验证码不再分两屏，一屏填完一次提交；进入页面即取图并自动识别填入。</li>
+          <li><b>平板横屏：</b>三栏布局（导航轨 / 宽课格 / 今日时间线 + 学期进度）；培养方案页移除「培养目标」文字块。</li>
+          <li><b>审查修复：</b>多段周次解析（调课调回后课程不再消失）、跨学期自动跟进、凭据与重登、网络超时与安全校验、解析与缓存等。</li>
+        </ul>
+        <p class="release-links">
+          完整变更：<a href="https://github.com/888866669999/hisdufe_flutter/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a> ·
+          <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E5%AE%A1%E6%9F%A5%E6%8A%A5%E5%91%8A.md" target="_blank" rel="noopener">docs/审查报告.md</a> ·
+          <a href="https://github.com/888866669999/hisdufe_flutter/releases/tag/1.2" target="_blank" rel="noopener">GitHub Releases · 1.2</a>
+        </p>
+      </div>
+
+      <aside class="download-card" aria-label="下载安装">
+        <div class="stamp">v1.2</div>
+        <h3>下载安装</h3>
+        <p class="sub mono">2026-12-15 · 1.2.0+1002000 · Android 7.0+</p>
+        <div class="dl-list">
+          <a class="dl-item primary" href="https://github.com/888866669999/hisdufe_flutter/releases/download/1.2/hisdufe-v1.2-armv8.apk" target="_blank" rel="noopener">
+            <span><b>hisdufe-v1.2-armv8.apk</b><small>推荐 · 2017 年后较新手机</small></span>
+            <span class="arrow">下载 ↓</span>
+          </a>
+          <a class="dl-item" href="https://github.com/888866669999/hisdufe_flutter/releases/download/1.2/hisdufe-v1.2-armv7.apk" target="_blank" rel="noopener">
+            <span><b>hisdufe-v1.2-armv7.apk</b><small>32 位旧机型</small></span>
+            <span class="arrow">下载 ↓</span>
+          </a>
+          <a class="dl-item" href="https://github.com/888866669999/hisdufe_flutter/releases/download/1.2/hisdufe-v1.2-all.apk" target="_blank" rel="noopener">
+            <span><b>hisdufe-v1.2-all.apk</b><small>三 ABI 合集（arm64-v8a / armeabi-v7a / x86_64）</small></span>
+            <span class="arrow">下载 ↓</span>
+          </a>
+        </div>
+        <p class="note">三个 APK 选一个装：手机较新装 armv8；装不上再试 armv7 或 all。内部 versionCode 不同（all=1002000、armv7=1003000、armv8=1004000），先装 armv8 再改装 all 会被系统判为降级 —— 装不上先卸载旧版再装。</p>
+        <p class="note">校验：<a href="https://github.com/888866669999/hisdufe_flutter/releases/download/1.2/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a>（Windows 可用 <code>certutil -hashfile &lt;apk&gt; SHA256</code>）。</p>
+        <p class="note">使用 Android 调试证书签名，可直接安装使用，不能上架应用商店。</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ================= build ================= -->
+  <section class="section section-alt" id="build">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="eyebrow">04 — 构建与运行</div>
+        <h2>从源码到真机，<span class="accent">四步</span></h2>
+        <p>标准的 Flutter Android 工程，无自定义构建工具。依赖版本锁定在 <code>pubspec.lock</code>，首次构建需联网拉取依赖。</p>
+      </div>
+
+      <div class="build-grid">
+        <div class="code-card">
+          <div class="code-head">
+            <span>bash</span>
+            <button type="button" class="copy-btn" id="copyBtn">复制命令</button>
+          </div>
+          <pre><code id="buildCode"><span class="cm"># 1. 获取依赖</span>
+flutter pub get
+
+<span class="cm"># 2. 构建（debug 或 release）</span>
+flutter build apk --debug    <span class="cm"># 或 --release</span>
+
+<span class="cm"># 3. 安装到设备并启动</span>
+adb install -r build/app/outputs/flutter-apk/app-debug.apk
+adb shell am start -n com.sdufe.hisdufe_jw/.MainActivity
+
+<span class="cm"># 4. 运行测试（337 个用例）</span>
+flutter test</code></pre>
+        </div>
+
+        <div class="env-card">
+          <h3>环境要求</h3>
+          <ul class="env-list">
+            <li><span><b>Flutter 3.44.2</b>（Dart 3.12）</span></li>
+            <li><span><b>JDK 17</b>（必需；JDK 21 / 25 会导致 Gradle 构建失败）</span></li>
+            <li><span><b>Android SDK</b>：compileSdk 36 · minSdk 24（Android 7.0+）· targetSdk 36</span></li>
+            <li><span>产物：<code>build/app/outputs/flutter-apk/</code>（--split-per-abi 时按 ABI 拆分）</span></li>
+          </ul>
+          <p class="env-note">
+            若构建卡在依赖或环境，见
+            <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E6%8A%80%E6%9C%AF%E7%AC%94%E8%AE%B0.md" target="_blank" rel="noopener">docs/技术笔记.md</a>「五、构建与运行」：
+            镜像站缺构件时可设 <code>FLUTTER_STORAGE_BASE_URL=https://storage.googleapis.com</code>；Windows 上 pub 缓存与项目跨盘时需 <code>kotlin.incremental=false</code>（仓库已在 <code>android/gradle.properties</code> 配置）。
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= privacy ================= -->
+  <section class="section" id="privacy">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="eyebrow">05 — 隐私与权限</div>
+        <h2>数据只留在<span class="accent">你的设备</span></h2>
+        <p>本项目是个人开源客户端，不设自有服务器；除访问学校教务系统与学校官网外，不向作者或任何第三方发送、出售或共享你的信息。</p>
+      </div>
+
+      <div class="privacy-grid">
+        <article class="privacy-card">
+          <div class="k">NO SERVER</div>
+          <h3>不设自有服务器</h3>
+          <p>不向作者或任何第三方回传、出售或共享你的信息；未集成统计、广告、崩溃上报、第三方推送或云端 OCR 等 SDK。</p>
+          <p>设置页的「开源地址」仅在你点击时通过系统浏览器打开 GitHub 页面，属于你的主动操作。</p>
+        </article>
+        <article class="privacy-card">
+          <div class="k">NETWORK</div>
+          <h3>只访问学校域名</h3>
+          <p>教务系统 <code>jw.sdufe.edu.cn</code>：登录与只读查询（课表、成绩、培养方案、通选课、学籍、空教室、教学周历等）。</p>
+          <p>学校官网 <code>www.sdufe.edu.cn</code> 及 <code>*.sdufe.edu.cn</code> 范围内的公开资源：作息表与校历页面 / 图片。</p>
+        </article>
+        <article class="privacy-card">
+          <div class="k">CREDENTIALS</div>
+          <h3>凭据存入系统密钥库</h3>
+          <p>默认不保存密码。只有你主动勾选「记住账号密码」并登录成功后，学号与密码才写入系统密钥库（Android Keystore 加密）。</p>
+          <p>会话 Cookie 同样保存在系统密钥库；取消勾选、退出登录、切换账号或清除应用数据即删除。</p>
+        </article>
+        <article class="privacy-card">
+          <div class="k">ON-DEVICE OCR</div>
+          <h3>验证码本机识别</h3>
+          <p>内置 ONNX 模型（<code>assets/captcha.onnx</code>，源自开源项目 ddddocr）在本机推理验证码并填入输入框，不会静默提交。</p>
+          <p>验证码图片与识别结果不上传，不调用任何第三方识别服务。</p>
+        </article>
+        <article class="privacy-card">
+          <div class="k">STORAGE</div>
+          <h3>数据留在本机</h3>
+          <p>页面缓存、课表（含本地增删改）、培养方案 PDF 缓存与头像保存在应用私有目录，按账号分片；桌面卡片快照由系统桌面读取展示。</p>
+          <p>应用关闭系统自动备份（<code>allowBackup=false</code>）；退出登录或清除应用数据可删除本地数据。</p>
+        </article>
+        <article class="privacy-card warn-card">
+          <div class="k">PLAINTEXT NOTE</div>
+          <h3>明文传输提示</h3>
+          <p>学校教务系统目前只提供 HTTP 入口，应用对 <code>jw.sdufe.edu.cn</code> 的请求为明文传输（未额外增加应用层加密）。</p>
+          <p>在不可信网络（如公共 Wi-Fi）下，登录凭据与会话 Cookie 存在被截获的风险，请尽量在可信网络环境下使用。</p>
+        </article>
+      </div>
+
+      <div class="legal-links">
+        <a class="legal-link" href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E9%9A%90%E7%A7%81%E6%94%BF%E7%AD%96.md" target="_blank" rel="noopener">
+          <span><b>隐私政策</b><small>处理哪些信息、存放位置、对外传输与你的权利</small></span>
+          <span class="go" aria-hidden="true">→</span>
+        </a>
+        <a class="legal-link" href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E6%9D%83%E9%99%90%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">
+          <span><b>权限说明</b><small>Manifest 逐项权限、依赖合并权限与未申请权限</small></span>
+          <span class="go" aria-hidden="true">→</span>
+        </a>
+        <a class="legal-link" href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E5%85%8D%E8%B4%A3%E5%A3%B0%E6%98%8E.md" target="_blank" rel="noopener">
+          <span><b>免责声明</b><small>性质与隶属关系、使用范围与责任限制</small></span>
+          <span class="go" aria-hidden="true">→</span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= license ================= -->
+  <section class="section license" id="license">
+    <div class="wrap license-grid">
+      <div>
+        <div class="eyebrow">06 — 开源与致谢</div>
+        <h2>MIT 许可，<span class="accent">开放源码</span></h2>
+        <p>
+          hi山财以 MIT 许可开源，源代码、设计看板与更新日志都在 GitHub。欢迎通过 Issues 反馈问题或提交 PR；
+          如果这个项目对你有帮助，欢迎点一个 Star 支持。
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/888866669999/hisdufe_flutter" target="_blank" rel="noopener">GitHub 仓库 ↗</a>
+          <a class="btn btn-ghost" href="https://github.com/888866669999/hisdufe_flutter/stargazers" target="_blank" rel="noopener">Star 支持 ↗</a>
+          <a class="btn btn-ghost" href="https://github.com/888866669999/hisdufe_flutter/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE</a>
+        </div>
+      </div>
+      <aside class="ack-card">
+        <h3>非代码来源与致谢</h3>
+        <ul class="ack-list">
+          <li><b>作息表与校历：</b>取自<a href="https://www.sdufe.edu.cn/xyfw/zxxl.htm" target="_blank" rel="noopener">山东财经大学官网</a>公开页面与教务系统「教学周历」。</li>
+          <li><b>应用图标与校徽：</b>作者本人手绘。</li>
+          <li><b>验证码识别：</b>模型来自 <a href="https://github.com/sml2h3/ddddocr" target="_blank" rel="noopener">ddddocr</a>（MIT），随包内置 <code>assets/captcha.onnx</code>，二次分发请保留其许可声明。</li>
+          <li><b>开源依赖：</b>Flutter / Dart、http、shared_preferences、flutter_secure_storage、path_provider、image_picker、home_widget、flutter_local_notifications、timezone、onnxruntime、image 等（许可见 <a href="https://github.com/888866669999/hisdufe_flutter#-非代码来源与致谢" target="_blank" rel="noopener">README.md</a>）。</li>
+        </ul>
+      </aside>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <div class="footer-top">
+      <a class="brand" href="#top" aria-label="回到顶部">
+        <span class="seal" aria-hidden="true">财</span>
+        <span class="brand-text"><b>hi山财</b><span class="mono">山东财经大学教务客户端</span></span>
+      </a>
+      <nav class="footer-links" aria-label="页脚链接">
+        <a href="https://github.com/888866669999/hisdufe_flutter" target="_blank" rel="noopener">GitHub 仓库</a>
+        <a href="https://github.com/888866669999/hisdufe_flutter/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新日志</a>
+        <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E9%9A%90%E7%A7%81%E6%94%BF%E7%AD%96.md" target="_blank" rel="noopener">隐私政策</a>
+        <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E6%9D%83%E9%99%90%E8%AF%B4%E6%98%8E.md" target="_blank" rel="noopener">权限说明</a>
+        <a href="https://github.com/888866669999/hisdufe_flutter/blob/main/docs/%E5%85%8D%E8%B4%A3%E5%A3%B0%E6%98%8E.md" target="_blank" rel="noopener">免责声明</a>
+      </nav>
+    </div>
+    <p class="disclaimer">
+      本应用是第三方个人开源客户端，与山东财经大学及其教务系统的运营、管理单位之间不存在隶属、合作、授权或认可关系。仅供本人账号的正当学习用途，仅以只读方式查询教务数据，低频访问，不提供任何教务业务办理功能。数据以学校官方发布为准；页面内截图与示例数据均为虚构演示。
+    </p>
+    <p class="copy mono">© 2026 hi山财 · MIT License · 纯静态页面，无第三方 CDN 与跟踪脚本</p>
+  </div>
+</footer>
+
+<dialog id="lightbox" class="lightbox" aria-label="截图预览">
+  <div class="lb-inner">
+    <button type="button" class="lb-close" id="lbClose" aria-label="关闭预览">×</button>
+    <img id="lbImg" src="" alt="">
+    <div class="lb-cap"><b id="lbTitle"></b><span id="lbDesc"></span></div>
+  </div>
+</dialog>
+
+<script src="main.js"></script>
+</body>
+</html>
